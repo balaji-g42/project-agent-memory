@@ -75,6 +75,7 @@ describe('Hive memory: cross-project access', () => {
         const list = await call('memory_admin', { project_name: B, op: 'list_projects' });
         expect(list.map((p: any) => p.project)).toContain(A);
         expect(list.map((p: any) => p.project)).not.toContain(B);
+        for (const row of list) expect(Object.keys(row).sort()).toEqual(['description', 'project']);
     });
 
     it('cross-project search returns public entries tagged with the source project', async () => {

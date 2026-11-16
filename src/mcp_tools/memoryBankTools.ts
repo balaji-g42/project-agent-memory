@@ -111,6 +111,7 @@ interface QueryResult {
     private?: boolean;
     previous?: Record<string, any>;
     project?: string;
+    written_by?: string;
     written_by_user?: string;
     created_by_user?: string;
 }
@@ -267,6 +268,7 @@ function toQueryResult(point: { id: string | number; score?: number; payload?: R
         ...(payload.version !== undefined ? { version: payload.version } : {}),
         ...(payload.visibility === "private" ? { private: true } : {}),
         ...(payload.previous ? { previous: payload.previous } : {}),
+        ...(payload.written_by ? { written_by: payload.written_by } : {}),
         ...(payload.written_by_user ? { written_by_user: payload.written_by_user } : {}),
         ...(payload.created_by_user ? { created_by_user: payload.created_by_user } : {}),
         ...(project ? { project } : {})

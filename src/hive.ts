@@ -175,7 +175,8 @@ export async function listProjects(exclude: string): Promise<Array<Record<string
         .filter((project: string) => project !== exclude);
 
     const rows = await Promise.all(projects.map(async (project: string): Promise<Record<string, any> | null> => {
-        const visibility = await projectVisibility(project).catch(() => "public" as Visibility);
+        const visibility = await projectVisibility(project).catch(() => null);
+        if (visibility === null) return null;
         const page = await client.scroll(bankName(project), {
             filter: foreignFilter(project, visibility),
             limit: CATALOGUE_SCAN,
@@ -191,14 +192,7 @@ export async function listProjects(exclude: string): Promise<Array<Record<string
         } catch {
             description = "";
         }
-        const lastUpdated = visible.map(p => String(p.payload?.timestamp ?? "")).sort().pop();
-        return {
-            project,
-            description: description.slice(0, 160),
-            entries: visible.length,
-            ...(page.next_page_offset != null || page.points.length >= CATALOGUE_SCAN ? { more: true } : {}),
-            last_updated: lastUpdated
-        };
+        return { project, description: description.slice(0, 160) };
     }));
     return rows.filter((row): row is Record<string, any> => row !== null).sort((a, b) => a.project.localeCompare(b.project));
 }

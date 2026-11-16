@@ -23,7 +23,7 @@ function gitEmail(): string | undefined {
     }
 }
 
-export const USER_ID: string = process.env.PAM_USER || claudeLoginEmail() || gitEmail() || userInfo().username;
+export const USER_ID: string = claudeLoginEmail() || gitEmail() || userInfo().username;
 
 export function chainHash(payload: Record<string, any>): string {
     return createHash("sha256")

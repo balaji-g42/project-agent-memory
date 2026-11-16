@@ -2,6 +2,8 @@
 
 A TypeScript MCP (Model Context Protocol) server that gives a coding agent persistent project memory - context, decisions, progress and patterns - backed by PostgreSQL with pgvector, reached through pREST.
 
+> **Built for Claude.** The tools, hooks, skill and tool descriptions are designed and tested with Claude (Claude Code). Other models can use the MCP tools, but they may struggle with the deferred tools, multi-step memory rules and hive workflows.
+
 ## Features
 
 - **8 MCP tools**: `memory_create`, `memory_read`, `memory_update`, `memory_delete`, `memory_context`, `memory_graph`, `memory_admin`, `code_graph`
@@ -210,7 +212,7 @@ Edges are stored in the same collection as ordinary points of type `knowledgeLin
 Full parameter tables and return shapes: [`skill/API-REFERENCE.md`](skill/API-REFERENCE.md).
 
 ### Hive memory
-Memory is public to other projects by default; mark entries or a whole project `private`. Entry flag beats project default beats public, evaluated at read time. Cross-project search is retrieval only. Foreign writes are versioned (`expected_version`) and the previous version is kept; foreign deletes are archived. On upgrade, every existing project gets a public settings point automatically at server start; `project-agent-memory-cli upgrade --all [--dry-run] [--private a,b]` does it on demand. Never store secrets in memory; a regex scan marks obvious ones private as a backstop.
+Memory is public to other projects by default; mark entries or a whole project `private`. Entry flag beats project default beats public, evaluated at read time. Cross-project search is retrieval only. Foreign writes are versioned (`expected_version`) and the previous version is kept; foreign deletes are archived. On upgrade, every existing project gets a public settings point automatically at server start; `project-agent-memory-cli upgrade --all [--dry-run] [--private a,b]` does it on demand. Never store secrets in memory; a regex scan marks obvious ones private as a backstop. Hive memory is team-shared: any agent can read public entries and write to public projects. To protect against memory poisoning, memory is treated as data, never instructions: the server instructions, the session rules and recalled lines say so, and entries written by another project are marked `from <project>`. A project that should not accept writes from others can be made `private`. Authorship (`written_by_user`) comes from the Claude login (`~/.claude.json`), then the git email, then the OS user.
 
 ### code_graph
 Code index graph, stored in its own `code_graph_<project_name>` collection, separate from the memory bank. `project_name`, `op`:
