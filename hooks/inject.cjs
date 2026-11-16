@@ -695,6 +695,13 @@ function onPostToolUse(payload) {
   return context;
 }
 
+function onPostToolUseFailure(payload) {
+  if (MEMORY_TOOLS.test(payload.tool_name || "") && /does not exist/i.test(payload.error || "")) {
+    clearSentinel(payload);
+  }
+  return "";
+}
+
 function onStop(payload) {
   const pending = readSentinel(payload);
   if (!pending) return "";
@@ -716,7 +723,8 @@ function onStop(payload) {
     return {
       systemMessage:
         `Commit ${sha} was never logged to memory after ${MAX_BLOCKS} attempts. Releasing the ` +
-        "turn - log it manually or check whether the memory MCP server is reachable.",
+        "turn - log it manually, check whether the memory MCP server is reachable, or whether " +
+        `the memory bank for project '${project}' exists.`,
     };
   }
 
@@ -744,7 +752,8 @@ function onStop(payload) {
       `"progress" - five lines max: the commit id and subject, the files it touched, what it ` +
       "fixes, how it was verified, and whether it is pushed. This block clears automatically " +
       "once the call succeeds. If the memory MCP server is unreachable, say so in one line and " +
-      "stop again.",
+      "stop again. If it says the memory bank does not exist, ask the user whether to create " +
+      "it and stop; do not create it yourself.",
   };
 }
 
@@ -753,6 +762,7 @@ const HANDLERS = {
   UserPromptSubmit: onUserPromptSubmit,
   PreToolUse: onPreToolUse,
   PostToolUse: onPostToolUse,
+  PostToolUseFailure: onPostToolUseFailure,
   Stop: onStop,
 };
 
