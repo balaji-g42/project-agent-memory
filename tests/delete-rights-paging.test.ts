@@ -97,5 +97,11 @@ describe('Delete rights and paging', () => {
         await owner.callTool({ name: 'memory_delete', arguments: { project_name: PROJECT, target_project: PAGED, ids: oldest } });
         const archived = parse(await owner.callTool({ name: 'memory_admin', arguments: { project_name: PAGED, op: 'list_archive' } }));
         expect(archived.map((r: any) => r.id).sort()).toEqual([...oldest].sort());
+
+        const refused: any = await owner.callTool({ name: 'memory_admin', arguments: { project_name: PAGED, op: 'purge', ids: oldest } });
+        expect(refused.isError).toBe(true);
+        expect(parse(await admin.callTool({ name: 'memory_admin', arguments: { project_name: PAGED, op: 'purge', ids: oldest } })).purged).toBe(50);
+        const left = parse(await owner.callTool({ name: 'memory_admin', arguments: { project_name: PAGED, op: 'list_archive' } })).map((r: any) => r.id);
+        expect(left.filter((id: string) => oldest.includes(id))).toEqual([]);
     }, 600000);
 });

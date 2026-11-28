@@ -159,7 +159,7 @@ describe('Hive memory: cross-project access', () => {
         expect(wins).toHaveLength(1);
     });
 
-    it('foreign delete archives; the owner lists, restores and purges', async () => {
+    it('foreign delete archives; the owner lists and restores but cannot purge', async () => {
         const del = await call('memory_delete', { project_name: B, target_project: A, ids: [state.e1] });
         expect(del).toEqual({ deleted: 1, archived: true });
         const again = await call('memory_delete', { project_name: B, target_project: A, ids: [state.e1] });
@@ -180,15 +180,14 @@ describe('Hive memory: cross-project access', () => {
         expect(back.find((r: any) => r.id === state.e1)).toBeDefined();
 
         await call('memory_delete', { project_name: B, target_project: A, ids: [state.e1] });
-        const purged = await call('memory_admin', { project_name: A, op: 'purge', ids: [state.e1] });
-        expect(purged.purged).toBe(1);
-        expect(await call('memory_admin', { project_name: A, op: 'list_archive' })).toEqual([]);
+        expect(await fails('memory_admin', { project_name: A, op: 'purge', ids: [state.e1] })).toContain('Only the admin can purge');
+        expect((await call('memory_admin', { project_name: A, op: 'list_archive' })).map((r: any) => r.id)).toEqual([state.e1]);
     });
 
     it('own-project delete is permanent', async () => {
         const del = await call('memory_delete', { project_name: A, ids: ['hive-e3'] });
         expect(del).toEqual({ deleted: 1 });
-        expect(await call('memory_admin', { project_name: A, op: 'list_archive' })).toEqual([]);
+        expect((await call('memory_admin', { project_name: A, op: 'list_archive' })).map((r: any) => r.id)).toEqual([state.e1]);
     });
 
     it('a foreign write lands in a public project and is refused in a private one', async () => {

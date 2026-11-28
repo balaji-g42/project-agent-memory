@@ -114,18 +114,19 @@ server.registerTool('memory_create', {
 }, async (params) => {
     const results = await settleAll(params.items, async item => ({
         item,
-        ...await createMemory(params.project_name, params.target_project, item.memory_type, item.content, item.id ?? null, item.metadata ?? {}, item.private)
+        ...await createMemory(params.project_name, params.target_project, item.memory_type, item.content, item.id ?? null, item.metadata ?? {}, item.private),
+        secret: await looksSecret(item.content)
     }));
     return text(results.map(result => {
         if ("error" in result) return result;
-        const { item, ids, similar } = result;
+        const { item, ids, similar, secret } = result;
         return {
             id: ids[0],
             ...(similar ? { similar_to: similar.id, similarity: Number(similar.score.toFixed(3)), duplicate_note: "Near-duplicate of an existing entry; consider memory_update on it and memory_delete on this one." } : {}),
             type: item.memory_type,
             ...(ids.length > 1 ? { chunk_ids: ids } : {}),
             ...(params.target_project && params.target_project !== params.project_name ? { project: params.target_project } : {}),
-            ...(looksSecret(item.content) ? { private: true, note: "Looks like a secret; marked private. Store secrets in a vault, not memory." } : {})
+            ...(secret ? { private: true, note: "Looks like a secret; marked private. Store secrets in a vault, not memory." } : {})
         };
     }));
 });

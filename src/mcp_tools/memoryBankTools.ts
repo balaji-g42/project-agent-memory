@@ -219,7 +219,7 @@ async function logMemory(projectName: string, memoryType: MemoryType, content: s
     const pointId = topLevelId ? toPointId(topLevelId) : uuidv4();
 
     let version = 1;
-    let visibility: Visibility | undefined = looksSecret(content) ? "private" : stamp.visibility;
+    let visibility: Visibility | undefined = (await looksSecret(content)) ? "private" : stamp.visibility;
     let existingPayload: Record<string, any> | undefined;
     if (topLevelId) {
         const [existing] = await client.retrieve(collectionName, { ids: [pointId], with_payload: true });
@@ -445,7 +445,7 @@ async function createMemory(
         if (!(await bankExists(project))) throw new Error(`Project ${project} not found or not shared`);
         const effective = visibility ?? await projectVisibility(project);
         if (effective !== "public") throw new Error(`Project ${project} not found or not shared`);
-        if (looksSecret(content)) throw new Error("Content looks like a secret; not written to another project");
+        if (await looksSecret(content)) throw new Error("Content looks like a secret; not written to another project");
         if (id) {
             const [existing] = await client.retrieve(bankName(project), { ids: [toPointId(id)], with_payload: false });
             if (existing) throw new Error(`${id} already exists in ${project}; use memory_update with expected_version`);
@@ -470,7 +470,7 @@ async function updateMemory(projectName: string, memoryId: string, content?: str
         if (options.expectedVersion === undefined) {
             throw new Error("expected_version is required when updating another project's entry; read the entry first and pass its version");
         }
-        if (content !== undefined && looksSecret(content)) throw new Error("Content looks like a secret; not written to another project");
+        if (content !== undefined && await looksSecret(content)) throw new Error("Content looks like a secret; not written to another project");
         visibilityDefault = await projectVisibility(projectName);
     }
     const collectionName = foreign ? bankName(projectName) : await initMemoryBank(projectName);
@@ -495,7 +495,7 @@ async function updateMemory(projectName: string, memoryId: string, content?: str
             : previousPayload.metadata ?? {};
 
         let visibility: Visibility | undefined = options.isPrivate !== undefined ? visibilityFromFlag(options.isPrivate) : previousPayload.visibility;
-        if (content !== undefined && looksSecret(content)) visibility = "private";
+        if (content !== undefined && await looksSecret(content)) visibility = "private";
 
         const token = uuidv4();
         const { previous: _superseded, ...basePayload } = previousPayload;

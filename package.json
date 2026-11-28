@@ -45,11 +45,15 @@
     "url": "https://github.com/balaji-g42/project-agent-memory.git"
   },
   "homepage": "https://github.com/balaji-g42/project-agent-memory.git",
+  "engines": {
+    "node": "^22.14.0 || >=24.10.0"
+  },
   "dependencies": {
     "@google/generative-ai": "^0.24.1",
     "@huggingface/transformers": "^3.0.0",
     "@modelcontextprotocol/sdk": "^1.26.0",
     "@qdrant/js-client-rest": "^1.19.0",
+    "@visulima/secret-scanner": "^2.1.0",
     "axios": "^1.12.1",
     "dotenv": "^16.4.5",
     "openai": "^7.45.1",

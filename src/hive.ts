@@ -33,8 +33,16 @@ const SECRET_PATTERNS: RegExp[] = [
     /\b(?:password|passwd|pwd|secret|token|api[_-]?key|access[_-]?key|private[_-]?key)\b["']?\s*[:=]\s*["']?(?=\S*\d)\S{8,}/i
 ];
 
-export function looksSecret(text: string): boolean {
-    return SECRET_PATTERNS.some(pattern => pattern.test(text));
+let scanner: Promise<typeof import("@visulima/secret-scanner") | null> | undefined;
+
+export async function looksSecret(text: string): Promise<boolean> {
+    if (SECRET_PATTERNS.some(pattern => pattern.test(text))) return true;
+    scanner ??= import("@visulima/secret-scanner").catch(error => {
+        console.error("Secret scanner unavailable, using built-in patterns only:", error instanceof Error ? error.message : error);
+        return null;
+    });
+    const module = await scanner;
+    return module ? (await module.scanString(text, "memory.txt", { redact: true })).length > 0 : false;
 }
 
 export function visibilityFromFlag(isPrivate?: boolean): Visibility | undefined {
@@ -279,6 +287,7 @@ export async function restoreFromArchive(project: string, ids: string[]): Promis
 }
 
 export async function purgeArchive(project: string, ids: string[]): Promise<number> {
+    if (!config.PAM_ADMIN_USER || USER_ID !== config.PAM_ADMIN_USER) throw new Error("Only the admin can purge archived entries.");
     if (!(await archiveExists(project))) return 0;
     const archive = archiveName(project);
     let purged = 0;
