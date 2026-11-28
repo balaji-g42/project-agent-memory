@@ -474,7 +474,36 @@ PLUGIN UPDATE: project-agent-memory ${cache.latest} is available on npm (install
   );
 }
 
+function isConfigured() {
+  return fs.existsSync(CONFIG_FILE) || Boolean(process.env.MEMORY_BACKEND || process.env.MODE);
+}
+
+function setupNote() {
+  if (isConfigured()) return "";
+  let seed;
+  try {
+    seed = require(path.join(__dirname, "..", "bin", "seed-config.cjs"));
+  } catch {
+    return "";
+  }
+  const answers = seed.answersFrom(process.env, "CLAUDE_PLUGIN_OPTION_");
+  if (seed.seedConfig(answers, pamVersion())) return "";
+  const setup = `npx -y project-agent-memory@${pamVersion()} setup`;
+  const head = `PAM IS NOT SET UP: ${CONFIG_FILE} does not exist, so the memory tools cannot work this session. Do not call them.`;
+  if (seed.clean(answers.STORE) === "local")
+    return (
+      `${head} The user chose the local store at install, and it is not set up yet. Before anything else, ask the user: ` +
+      `"PAM needs its local store (PostgreSQL and pREST in Docker). Set it up now?" ` +
+      `If yes, launch the pam:pam-local-setup agent with the task: run \`${setup} --target local --yes\`. Relay its report; on success tell the user to restart Claude Code. ` +
+      `If the user declines, ask again on their next message, at most 3 times in this conversation. After the 3rd decline, tell the user PAM cannot work without a store, ` +
+      `and ask approval to cancel the install by running \`claude plugin uninstall pam@balaji-g42\`. The user can also run \`${setup}\` in a terminal instead.`
+    );
+  return `${head} The pREST URL or JWT key was left empty in the plugin install dialog. Tell the user to run /plugin configure pam@balaji-g42, pick cloud and fill in the pREST URL and JWT key, then restart Claude Code. Or run \`${setup}\` in a terminal.`;
+}
+
 function onSessionStart(payload) {
+  const note = setupNote();
+  if (note) return note;
   const cwd = payload.cwd || process.cwd();
   const name = projectName(cwd);
   if (isVault()) {
@@ -735,6 +764,7 @@ function main(raw) {
     return;
   }
   const handler = HANDLERS[payload.hook_event_name || ""];
+  if (handler && payload.hook_event_name !== "SessionStart" && !isConfigured()) return;
   if (handler) emit(payload.hook_event_name, handler(payload));
 }
 

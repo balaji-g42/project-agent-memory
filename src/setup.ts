@@ -26,12 +26,14 @@ const LEGACY_KEYS = ["memory-qdrant-mcp", "memory", "pam", SERVER_KEY];
 const PLUGIN_ID = "pam@balaji-g42";
 const MARKETPLACE = "balaji-g42/project-agent-memory";
 const CHECK_PROJECT = "__pam_setup_check";
-const MODES = ["plugin", "mcp", "skill", "vault"];
-const BOOL_FLAGS = ["yes", "replace-memory", "no-index"];
-const VALUE_FLAGS = [
-    "mode", "backend", "target", "qdrant-url", "qdrant-key",
-    "prest-url", "prest-jwt-key", "prest-database", "prest-admin", "vault-path", "index-root"
-];
+const BOOL_FLAGS = ["yes", "replace-memory", "modify"];
+const VALUE_FLAGS = ["target", "prest-url", "prest-jwt-key", "prest-database", "prest-admin"];
+const MODIFY_KEYS: Env = {
+    "prest-url": "PREST_URL",
+    "prest-jwt-key": "PREST_JWT_KEY",
+    "prest-database": "PREST_DATABASE",
+    "prest-admin": "PREST_REGISTER_ADMIN"
+};
 const PLUGIN_OPTIONS: Env = {
     memory_backend: "MEMORY_BACKEND",
     qdrant_url: "QDRANT_URL",
@@ -70,16 +72,96 @@ async function ask(question: string, def?: string): Promise<string> {
     }
 }
 
+async function askSecret(question: string): Promise<string> {
+    if (opts.yes || !process.stdin.isTTY) return ask(question);
+    rl?.close();
+    rl = null;
+    const stdin = process.stdin;
+    for (;;) {
+        process.stdout.write(`${question}: `);
+        const value = await new Promise<string>((resolve, reject) => {
+            let typed = "";
+            const done = () => {
+                stdin.off("data", onData);
+                stdin.setRawMode(false);
+                stdin.pause();
+                process.stdout.write("\n");
+            };
+            const onData = (chunk: string) => {
+                for (const ch of chunk) {
+                    if (ch === "\r" || ch === "\n") {
+                        done();
+                        return resolve(typed.trim());
+                    }
+                    if (ch === "\u0003") {
+                        done();
+                        return reject(new Error("cancelled, nothing changed"));
+                    }
+                    if (ch === "\u007f" || ch === "\b") {
+                        if (typed) {
+                            typed = typed.slice(0, -1);
+                            process.stdout.write("\b \b");
+                        }
+                    } else {
+                        typed += ch;
+                        process.stdout.write("*");
+                    }
+                }
+            };
+            stdin.setRawMode(true);
+            stdin.setEncoding("utf8");
+            stdin.on("data", onData);
+            stdin.resume();
+        });
+        if (value) return value;
+    }
+}
+
+const HELP: Env = {
+    local: "Local - hive for this machine only, needs Docker",
+    cloud: "Cloud - hive for all your machines, self-hostable pREST",
+    replace: "replace (existing config detected)",
+    cancel: "cancel and exit the setup"
+};
+
+export function pick(answer: string, options: string[]): string | undefined {
+    const n = Number(answer);
+    return Number.isInteger(n) && n >= 1 && n <= options.length ? options[n - 1] : undefined;
+}
+
 async function choose(question: string, options: string[], def: string, flag?: string): Promise<string> {
     const given = flag ? opts[flag] : undefined;
     if (typeof given === "string") {
         if (!options.includes(given)) throw new Error(`--${flag} must be one of: ${options.join(", ")}`);
         return given;
     }
-    for (;;) {
-        const answer = await ask(`${question} (${options.join("/")})`, def);
-        if (options.includes(answer)) return answer;
+    if (!opts.yes) {
+        console.log(`\n  ${question}:`);
+        options.forEach((o, i) => console.log(`    ${i + 1}) ${HELP[o] ?? o}`));
     }
+    for (;;) {
+        const value = pick(await ask(`  Choose 1-${options.length}`, String(options.indexOf(def) + 1)), options);
+        if (value) return value;
+    }
+}
+
+function step(n: number, title: string) {
+    console.log(`\nStep ${n} of 4: ${title}`);
+}
+
+function has(cmd: string, args: string[]): boolean {
+    return spawnSync(cmd, args, { stdio: "ignore", shell: process.platform === "win32" }).status === 0;
+}
+
+function preflight() {
+    const major = Number(process.versions.node.split(".")[0]);
+    if (major < 18) throw new Error(`Node.js 18 or newer is needed, found ${process.versions.node}. Upgrade Node and rerun.`);
+    log(`ok      Node.js ${process.versions.node}`);
+    if (!has("claude", ["--version"])) throw new Error("claude CLI not found on PATH. PAM installs as a Claude Code plugin; install Claude Code and rerun.");
+    log("ok      claude CLI");
+    const docker = has("docker", ["info"]);
+    log(docker ? "ok      Docker running" : "missing Docker - needed for a Local store. Start Docker, or pick Cloud");
+    return { docker };
 }
 
 function flagOr(flag: string, question: string, def?: string): Promise<string> {
@@ -153,48 +235,64 @@ function secretFile(file: string): string {
 
 function startStack(backend: string): Env {
     if (spawnSync("docker", ["info"], { stdio: "ignore", shell: process.platform === "win32" }).status !== 0) {
-        throw new Error("Docker is not running. Start it, or use --target cloud, or --mode vault.");
+        throw new Error("Docker is not running. Start it, or use --target cloud.");
     }
     const dir = path.join(CONFIG_DIR, "stack", backend);
     fs.mkdirSync(dir, { recursive: true });
     const compose = path.join(dir, "compose.yml");
     if (!fs.existsSync(compose)) fs.copyFileSync(path.join(PKG_ROOT, "stack", backend, "compose.yml"), compose);
 
-    let env: Env = { MEMORY_BACKEND: "qdrant", QDRANT_URL: "http://localhost:6333" };
-    if (backend === "pgvector") {
-        fs.mkdirSync(path.join(dir, "secrets"), { recursive: true });
-        secretFile(path.join(dir, "secrets", "postgres_password.txt"));
-        env = {
-            MEMORY_BACKEND: "postgres",
-            PREST_URL: "http://127.0.0.1:3000",
-            PREST_JWT_KEY: secretFile(path.join(dir, "secrets", "prest_jwt_key.txt")),
-            PREST_DATABASE: "memory",
-            PREST_REGISTER_ADMIN: "admin"
-        };
-    }
+    fs.mkdirSync(path.join(dir, "secrets"), { recursive: true });
+    secretFile(path.join(dir, "secrets", "postgres_password.txt"));
+    const env: Env = {
+        MEMORY_BACKEND: "postgres",
+        PREST_URL: "http://127.0.0.1:3000",
+        PREST_JWT_KEY: secretFile(path.join(dir, "secrets", "prest_jwt_key.txt")),
+        PREST_DATABASE: "memory",
+        PREST_REGISTER_ADMIN: "admin"
+    };
     if (run("docker", ["compose", "up", "-d"], dir) !== 0) throw new Error(`docker compose up failed in ${dir}`);
     log(`${backend} stack started from ${dir}`);
     return env;
 }
 
-async function chooseStore(): Promise<Env> {
-    const backend = await choose("Backend", ["qdrant", "pgvector"], "qdrant", "backend");
-    const target = await choose("Target", ["local", "cloud"], "local", "target");
-    if (target === "local") return startStack(backend);
-    if (backend === "qdrant") {
-        return {
-            MEMORY_BACKEND: "qdrant",
-            QDRANT_URL: await flagOr("qdrant-url", "Qdrant URL"),
-            QDRANT_API_KEY: await flagOr("qdrant-key", "Qdrant API key (empty for none)", "")
-        };
+async function chooseStore(docker: boolean): Promise<{ env: Env; local?: string }> {
+    log("memories are stored in PostgreSQL with pgvector, behind pREST");
+    const target = await choose("Where should the store run", ["local", "cloud"], docker ? "local" : "cloud", "target");
+    if (target === "local") {
+        if (!docker) throw new Error("Docker is not running. Start it, or use --target cloud.");
+        return { env: {}, local: "pgvector" };
     }
+    const key = opts["prest-jwt-key"];
     return {
-        MEMORY_BACKEND: "postgres",
-        PREST_URL: await flagOr("prest-url", "pREST URL"),
-        PREST_JWT_KEY: await flagOr("prest-jwt-key", "pREST JWT key"),
-        PREST_DATABASE: await flagOr("prest-database", "pREST database", "memory"),
-        PREST_REGISTER_ADMIN: await flagOr("prest-admin", "pREST admin name", "admin")
+        env: {
+            MEMORY_BACKEND: "postgres",
+            PREST_URL: await flagOr("prest-url", "  pREST URL"),
+            PREST_JWT_KEY: typeof key === "string" ? key : await askSecret("  pREST JWT key"),
+            PREST_DATABASE: await flagOr("prest-database", "  pREST database", "memory"),
+            PREST_REGISTER_ADMIN: await flagOr("prest-admin", "  pREST admin name", "admin")
+        }
     };
+}
+
+function modifiedConfig(): { env: Env; changed: string[] } {
+    if (!fs.existsSync(CONFIG_FILE)) throw new Error(`--modify needs an existing ${CONFIG_FILE}. Run setup without --modify.`);
+    const changes: Env = {};
+    for (const [flag, key] of Object.entries(MODIFY_KEYS)) {
+        if (typeof opts[flag] === "string") changes[key] = opts[flag] as string;
+    }
+    const changed = Object.keys(changes);
+    if (changed.length === 0) throw new Error(`--modify needs at least one of: ${Object.keys(MODIFY_KEYS).map((f) => `--${f}`).join(", ")}`);
+    return { env: { ...readJson(CONFIG_FILE), ...changes }, changed };
+}
+
+function plan(env: Env, local: string | undefined, legacy: string[]): string[] {
+    const lines = [local ? `store: local ${local} with Docker, files in ${path.join(CONFIG_DIR, "stack", local)}` : `store: ${describe(env)}`];
+    lines.push(`write ${CONFIG_FILE} (old copy kept as .bak)`);
+    lines.push(`run: claude plugin marketplace add ${MARKETPLACE}`, `run: claude plugin install ${PLUGIN_ID}`);
+    if (legacy.length) lines.push(`remove old entries from ${CLAUDE_JSON}: ${legacy.join(", ")}`);
+    lines.push(`add tool permission to ${SETTINGS} and remove old pam hooks there, if any`, "verify with a test read");
+    return lines;
 }
 
 function writeConfig(env: Env): () => void {
@@ -231,106 +329,63 @@ async function checkStore() {
     if (mismatched.length === 0) return client;
 
     console.log(`\n  These collections do not match VECTOR_DIM=${config.VECTOR_DIM}: ${mismatched.join(", ")}`);
-    const canMigrate = config.MEMORY_BACKEND === "qdrant";
-    if (canMigrate && (await choose("Re-embed them now with the configured model (backups are kept)", ["no", "yes"], "no")) === "yes") {
-        const { migrate } = await import("./migrate.js");
-        await migrate("--all", { dryRun: false, resume: false });
-        log("migration done");
-        return client;
-    }
     throw new Error(
-        "Nothing was changed in the store. Set VECTOR_DIM and EMBEDDING_MODEL to the values that created " +
-            "these collections" + (canMigrate ? ", or rerun setup and accept the migration." : ".")
+        "Nothing was changed in the store. Set VECTOR_DIM and EMBEDDING_MODEL to the values that created these collections" +
+            (config.MEMORY_BACKEND === "qdrant"
+                ? `, or re-embed them with: npx -p project-agent-memory@${VERSION} project-agent-memory-cli migrate --all`
+                : ".")
     );
 }
 
-export function mergeSettings(mode: string, vaultPath?: string) {
+export function mergeSettings() {
     const settings = readJson(SETTINGS);
     let changed = false;
 
-    if (mode === "mcp" || mode === "vault") {
-        fs.mkdirSync(path.dirname(HOOK_DEST), { recursive: true });
-        fs.copyFileSync(path.join(PKG_ROOT, "hooks", "inject.cjs"), HOOK_DEST);
-        const raw = fs.readFileSync(path.join(PKG_ROOT, "hooks", "hooks.json"), "utf8")
-            .split("${CLAUDE_PLUGIN_ROOT}/hooks/inject.cjs").join(posix(HOOK_DEST));
-        const hooks = settings.hooks ??= {};
-        for (const [event, groups] of Object.entries(JSON.parse(raw).hooks as Record<string, any[]>)) {
-            const incoming = new Set(groups.map((g: any) => `${g.matcher ?? ""}|${g.hooks[0].command}`));
-            const current: any[] = hooks[event] ??= [];
-            const have = current.filter((g: any) => !(g.hooks || []).some((h: any) =>
-                h.command.includes(posix(HOOK_DEST)) && !incoming.has(`${g.matcher ?? ""}|${h.command}`)));
-            if (have.length !== current.length) changed = true;
-            hooks[event] = have;
-            const keys = new Set(have.flatMap((g: any) => (g.hooks || []).map((h: any) => `${g.matcher ?? ""}|${h.command}`)));
-            for (const group of groups) {
-                if (group.hooks.some((h: any) => keys.has(`${group.matcher ?? ""}|${h.command}`))) continue;
-                have.push(group);
-                changed = true;
-            }
-        }
-        log(`hook copied to ${HOOK_DEST}`);
+    const hooks = settings.hooks || {};
+    for (const event of Object.keys(hooks)) {
+        const kept = (hooks[event] as any[]).filter((g: any) =>
+            !(g.hooks || []).some((h: any) => String(h.command).includes(posix(HOOK_DEST))));
+        if (kept.length === hooks[event].length) continue;
+        changed = true;
+        if (kept.length) hooks[event] = kept;
+        else delete hooks[event];
+    }
+    if (fs.existsSync(HOOK_DEST)) {
+        fs.rmSync(HOOK_DEST);
+        log(`removed old hook ${HOOK_DEST} (the plugin ships its own)`);
     }
 
-    const allow = mode === "plugin" ? "mcp__plugin_pam_mem__*" : mode === "vault" ? null : "mcp__mem__*";
-    if (allow) {
-        const perms = settings.permissions ??= {};
-        const list: string[] = perms.allow ??= [];
-        if (!list.includes(allow)) {
-            list.push(allow);
-            changed = true;
-        }
+    const allow = "mcp__plugin_pam_mem__*";
+    const perms = settings.permissions ??= {};
+    const list: string[] = perms.allow ??= [];
+    if (!list.includes(allow)) {
+        list.push(allow);
+        changed = true;
     }
 
     if (changed) {
         backup(SETTINGS);
         writeJson(SETTINGS, settings);
-        log("settings.json merged (hooks and permissions added, nothing replaced)");
+        log("settings.json updated (tool permission added, old pam hooks removed)");
     }
-    if (vaultPath) log(`vault mode adds no permissions; allow file tools for ${vaultPath} yourself if wanted`);
 }
 
-function copyDir(from: string, to: string, overwrite = true) {
-    fs.mkdirSync(to, { recursive: true });
-    fs.cpSync(from, to, { recursive: true, force: overwrite, errorOnExist: false });
-}
-
-function register(mode: string, legacy: string[], replace: boolean, vaultPath?: string) {
-    const data = readJson(CLAUDE_JSON);
-    const servers = data.mcpServers ??= {};
-    const drop = mode === "vault" ? (replace ? legacy : []) : legacy.filter((k) => mode === "plugin" || k !== SERVER_KEY);
-    for (const key of drop) delete servers[key];
-    const wantServer = mode === "mcp" || mode === "skill";
-    const entry = process.platform === "win32"
-        ? { command: "cmd", args: ["/c", "npx", "-y", `project-agent-memory@${VERSION}`] }
-        : { command: "npx", args: ["-y", `project-agent-memory@${VERSION}`] };
-    if (drop.length > 0 || wantServer) {
-        if (wantServer) servers[SERVER_KEY] = entry;
+function register(legacy: string[]) {
+    if (legacy.length > 0) {
+        const data = readJson(CLAUDE_JSON);
+        for (const key of legacy) delete data.mcpServers[key];
         backup(CLAUDE_JSON);
         writeJson(CLAUDE_JSON, data);
-        if (drop.length) log(`removed from ~/.claude.json: ${drop.join(", ")} (settings imported into config.json)`);
-        if (wantServer) log(`registered "${SERVER_KEY}" -> project-agent-memory@${VERSION}`);
+        log(`removed from ~/.claude.json: ${legacy.join(", ")}`);
     }
-
-    if (mode === "plugin") {
+    const listed = spawnSync("claude", ["plugin", "list"], { encoding: "utf8", shell: process.platform === "win32" }).stdout || "";
+    if (listed.includes(PLUGIN_ID)) {
+        log(`${PLUGIN_ID} is already installed`);
+    } else {
         if (run("claude", ["plugin", "marketplace", "add", MARKETPLACE]) !== 0) log("marketplace add failed - it may already be added");
         if (run("claude", ["plugin", "install", PLUGIN_ID]) !== 0) throw new Error(`claude plugin install ${PLUGIN_ID} failed`);
     }
-    if (mode === "mcp" || mode === "skill") {
-        copyDir(path.join(PKG_ROOT, "skill"), path.join(CLAUDE_DIR, "skills", "project-agent-memory"));
-        log("skill copied to ~/.claude/skills/project-agent-memory");
-    }
-    if (mode === "mcp") {
-        fs.mkdirSync(path.join(CLAUDE_DIR, "commands"), { recursive: true });
-        fs.copyFileSync(path.join(PKG_ROOT, "commands", "memory-sync.md"), path.join(CLAUDE_DIR, "commands", "memory-sync.md"));
-        log("command copied to ~/.claude/commands/memory-sync.md");
-    }
-    if (mode === "vault" && vaultPath) {
-        copyDir(path.join(PKG_ROOT, "vault", "skill"), path.join(CLAUDE_DIR, "skills", "vault-memory"));
-        copyDir(path.join(PKG_ROOT, "vault", "template"), vaultPath, false);
-        fs.mkdirSync(path.join(vaultPath, "projects"), { recursive: true });
-        log(`vault ready at ${vaultPath}, skill copied to ~/.claude/skills/vault-memory`);
-    }
-    mergeSettings(mode, vaultPath);
+    mergeSettings();
 }
 
 async function verify(client: { getCollections(): Promise<{ collections: Array<{ name: string }> }>; deleteCollection(name: string): Promise<unknown> }) {
@@ -343,100 +398,59 @@ async function verify(client: { getCollections(): Promise<{ collections: Array<{
     log("verify passed: the CLI read config.json and reached the store");
 }
 
-function projectName(root: string): string {
-    const match = (file: string, re: RegExp) => {
-        try {
-            return fs.readFileSync(path.join(root, file), "utf8").trim().match(re)?.[1].trim() || null;
-        } catch {
-            return null;
-        }
-    };
-    const packageName = () => {
-        try {
-            const name = JSON.parse(fs.readFileSync(path.join(root, "package.json"), "utf8")).name;
-            return typeof name === "string" && name ? name : null;
-        } catch {
-            return null;
-        }
-    };
-    return (
-        match("pyproject.toml", /^\s*name\s*=\s*["']([^"']+)["']/m) ||
-        match("setup.py", /name\s*=\s*["']([^"']+)["']/) ||
-        match("setup.cfg", /^\s*name\s*=\s*(.+)$/m) ||
-        packageName() ||
-        match("pubspec.yaml", /^name:\s*(\S+)/m) ||
-        path.basename(root) ||
-        "default"
-    );
-}
-
-function indexProject() {
-    if (opts["no-index"]) {
-        log("code index skipped (--no-index)");
-        return;
-    }
-    try {
-        const root = path.resolve(typeof opts["index-root"] === "string" ? opts["index-root"] : process.cwd());
-        const name = projectName(path.normalize(root));
-        log(`indexing ${root} as project ${name}`);
-        const r = spawnSync(process.execPath, [path.join(PKG_ROOT, "dist", "cli.js"), "index", name, root], { encoding: "utf8" });
-        if (r.status !== 0) throw new Error((r.stderr || r.stdout).trim().slice(-500));
-        const { nodes } = JSON.parse(r.stdout);
-        const stateDir = path.join(CLAUDE_DIR, "state");
-        fs.mkdirSync(stateDir, { recursive: true });
-        fs.writeFileSync(path.join(stateDir, `pam-codegraph-${name.replace(/[^A-Za-z0-9_.-]/g, "_")}.json`), JSON.stringify({ indexed: true, nodes }), "utf8");
-        log(`code index: ${nodes} nodes`);
-    } catch (error) {
-        log(`warning: code index failed, run code_graph op=index later: ${(error as Error).message}`);
-    }
-}
-
 export async function setup(argv: string[]) {
     opts = parseArgs(argv);
-    console.log(`project-agent-memory ${VERSION} setup\n`);
+    console.log(`project-agent-memory ${VERSION} setup. Nothing is changed until you confirm in step 3.`);
     try {
-        const mode = await choose("Install mode", MODES, "plugin", "mode");
+        step(1, "Check this machine");
+        const tools = preflight();
+
+        step(2, "Storage");
         const existing = findExisting();
-        let env: Env = {};
-        let replace = false;
+        let env: Env;
+        let local: string | undefined;
+        let lines: string[];
 
-        if (existing.sources.length > 0) {
-            log(`existing memory config: ${describe(existing.env)}`);
-            log(`from: ${existing.sources.join(", ")}`);
-            const answer = opts["replace-memory"] ? "replace" : await choose("Use it", ["reuse", "replace", "abort"], "reuse");
-            if (answer === "abort") {
-                log("aborted, nothing changed");
-                return;
+        if (opts.modify) {
+            const modified = modifiedConfig();
+            env = modified.env;
+            lines = [`update ${CONFIG_FILE}: ${modified.changed.join(", ")} (old copy kept as .bak)`, `store: ${describe(env)}`, "verify with a test read"];
+        } else {
+            if (existing.sources.length > 0) {
+                log(`found an existing setup: ${describe(existing.env)}`);
+                log(`from: ${existing.sources.join(", ")}`);
+                const answer = opts["replace-memory"] ? "replace" : await choose("Existing config detected", ["replace", "cancel"], "replace");
+                if (answer === "cancel") {
+                    log("cancelled, nothing changed");
+                    return;
+                }
             }
-            replace = answer === "replace";
-            if (!replace) env = existing.env;
+            ({ env, local } = await chooseStore(tools.docker));
+            lines = plan(env, local, existing.legacy);
         }
 
-        let vaultPath: string | undefined;
-        if (mode === "vault") {
-            vaultPath = path.resolve(await flagOr("vault-path", "Vault path", env.VAULT_PATH || path.join(CLAUDE_DIR, "vault")));
-            env.VAULT_PATH = vaultPath;
-        } else if (replace || !env.MEMORY_BACKEND && !env.QDRANT_URL && !env.PREST_URL) {
-            env = await chooseStore();
+        step(3, "Review");
+        for (const line of lines) log(`- ${line}`);
+        if ((await choose("Go ahead", ["yes", "no"], "yes")) === "no") {
+            log("stopped, nothing changed");
+            return;
         }
-        env.MODE = mode;
+
+        step(4, "Install and verify");
+        if (local) env = startStack(local);
+        env.MODE = "plugin";
         env.PAM_VERSION = VERSION;
 
         const restore = writeConfig(env);
         let client;
-        if (mode !== "vault") {
-            try {
-                client = await checkStore();
-            } catch (error) {
-                restore();
-                throw error;
-            }
+        try {
+            client = await checkStore();
+        } catch (error) {
+            restore();
+            throw error;
         }
-        register(mode, existing.legacy, replace, vaultPath);
-        if (client) {
-            await verify(client);
-            indexProject();
-        }
+        if (!opts.modify) register(existing.legacy);
+        await verify(client);
         console.log(`\nDone (${describe(env)}). Restart Claude Code to load it.`);
     } finally {
         rl?.close();

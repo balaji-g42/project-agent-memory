@@ -1,12 +1,12 @@
 # Project Agent Memory
 
-A TypeScript MCP (Model Context Protocol) server that gives a coding agent persistent project memory - context, decisions, progress and patterns - backed by Qdrant or PostgreSQL/pgvector (via pREST), selected with one environment variable.
+A TypeScript MCP (Model Context Protocol) server that gives a coding agent persistent project memory - context, decisions, progress and patterns - backed by PostgreSQL with pgvector, reached through pREST.
 
 ## Features
 
 - **8 MCP tools**: `memory_create`, `memory_read`, `memory_update`, `memory_delete`, `memory_context`, `memory_graph`, `memory_admin`, `code_graph`
-- **Dual storage backend**: `MEMORY_BACKEND=qdrant` (default) or `MEMORY_BACKEND=postgres`, same tool surface either way - no code change to switch, and Qdrant deployments need no env changes to keep working. The `postgres` backend talks to Postgres/pgvector through a [pREST](https://prest.dev) instance, not a direct DB connection - vectors travel over an `X-Vector` header (registered pREST queries can't carry them as URL params without hitting HTTP 414)
-- **Hive memory**: any agent can browse, search and write other projects' memory. Public by default, with entry-level and project-level `private`; versioned writes, archived deletes. Works identically on both backends. See [Hive memory](#hive-memory)
+- **PostgreSQL with pgvector**: the server talks to Postgres through a [pREST](https://prest.dev) instance, not a direct DB connection - vectors travel over an `X-Vector` header (registered pREST queries can't carry them as URL params without hitting HTTP 414). Run it locally in Docker or on a server shared by all your machines
+- **Hive memory**: any agent can browse, search and write other projects' memory. Public by default, with entry-level and project-level `private`; versioned writes, archived deletes. See [Hive memory](#hive-memory)
 - **Local embeddings by default**: ONNX CPU inference in-process via `@huggingface/transformers`; no embedding service, no API key, nothing leaves the machine except the backend writes
 - **Configurable vector dimension**: `VECTOR_DIM` (default 768), Matryoshka-truncated and re-normalized
 - **Pluggable providers**: `onnx`, `openai` (any OpenAI-compatible endpoint - Ollama, LM Studio, vLLM, LiteLLM, OpenAI itself), `gemini`, `openrouter`
@@ -17,38 +17,48 @@ A TypeScript MCP (Model Context Protocol) server that gives a coding agent persi
 ## Requirements
 
 - Node.js 18+
-- A reachable Qdrant instance, **or** a PostgreSQL instance with the `vector` (pgvector) extension **and** a [pREST](https://prest.dev) instance in front of it
+- Docker for the local store, **or** a reachable PostgreSQL instance with the `vector` (pgvector) extension **and** a [pREST](https://prest.dev) instance in front of it
+- Claude Code v2.1.271 or later
 - No API key with the default `onnx` provider
 
 ## Install
 
-### One command (recommended)
+Run one command in a terminal:
 
 ```bash
 npx -y project-agent-memory@3.4.4 setup
 ```
 
-It asks for anything not given as a flag, then:
+On Linux x64, prefix it with `ONNXRUNTIME_NODE_INSTALL_CUDA=skip`. PAM embeds on the CPU, and without the prefix `onnxruntime-node` tries to download a GPU add-on whose link is gone, so the install fails.
 
-- finds an existing install (`mem`, legacy `pam`, `memory` or `memory-qdrant-mcp` in `~/.claude.json`, old plugin options, or `~/mcp/project-agent-memory/config.json`) and offers reuse (default), replace or abort; reuse imports its settings and re-registers it as `mem`
-- for a local target, starts Qdrant or pgvector from `~/mcp/project-agent-memory/stack/<backend>/` with Docker, generating the pgvector secrets on first run
-- writes `config.json`, checks the store is reachable, and stops without changing anything if an existing collection's vector size differs from `VECTOR_DIM` (Qdrant: offers a re-embed with backups, default no)
-- registers for the chosen mode, backing up `~/.claude.json` and `settings.json` first and only adding entries
-- verifies with a real round-trip on a throwaway project
+The wizard runs in four steps. Answer each question with its number, or Enter for the default. Nothing is changed until you confirm in step 3. PAM installs as a Claude Code plugin only, because its hooks need it.
+
+1. **Check this machine** - Node.js 18+, the `claude` CLI and Docker. A missing `claude` CLI stops the wizard with how to fix it.
+2. **Storage** - PostgreSQL with pgvector behind pREST:
+   1. Local - hive for this machine only, needs Docker. Starts the stack from `~/mcp/project-agent-memory/stack/pgvector/` and generates its secrets.
+   2. Cloud - hive for all your machines, self-hostable. Asks the pREST URL, the JWT key (masked while you type), the database (default `memory`) and the admin name (default `admin`).
+
+   Local is the default when Docker is running, otherwise Cloud. If `~/mcp/project-agent-memory/config.json` exists, you choose 1) replace or 2) cancel and exit.
+3. **Review** - lists every file it will write and every command it will run. Answer 2) no to stop with nothing changed.
+4. **Install and verify** - starts the local store if chosen, writes `config.json`, installs the plugin (`claude plugin marketplace add` and `claude plugin install`), removes old mcp-mode entries and hooks (with backups), and checks the store with a test read.
+
+Restart Claude Code when it prints `Done`. Running `npx -y project-agent-memory` with no arguments in a terminal, with no `config.json` yet, also starts the wizard.
+
+Flags skip the matching question. With `--yes`, every other question takes its default.
 
 | Flag | Values |
 |---|---|
-| `--mode` | `plugin` (default), `mcp` (server + hooks + skill + `/memory-sync`), `skill` (server + skill), `vault` (Markdown vault, no server) |
-| `--backend` / `--target` | `qdrant` (default) or `pgvector` / `local` (default) or `cloud` |
-| `--qdrant-url`, `--qdrant-key` | Qdrant cloud |
-| `--prest-url`, `--prest-jwt-key`, `--prest-database`, `--prest-admin` | pgvector via pREST, cloud |
-| `--vault-path` | vault mode, default `~/.claude/vault` |
-| `--replace-memory` | replace an existing install instead of reusing it |
-| `--yes` | take every default, no prompts |
+| `--target` | `local` or `cloud` |
+| `--prest-url`, `--prest-jwt-key`, `--prest-database`, `--prest-admin` | cloud pREST |
+| `--replace-memory` | replace an existing `config.json` without asking |
+| `--modify` | with one or more `--prest-*` flags: change only those keys in `config.json` (old copy kept as `.bak`) |
+| `--yes` | no prompts |
 
-The three options below are what setup does per mode, for doing it by hand. All of them need a reachable Qdrant or Postgres - see [Setup](#setup) below.
+### Manual install
 
-### 1. Claude Code plugin
+Setup does all of this for you. Install by hand only if you cannot run it; you need a reachable store, see [Setup](#setup) below.
+
+#### Claude Code plugin
 
 Bundles the MCP server, the agent skill, and memory-first session hooks (detects `git commit`, nudges the agent to log it, hard-blocks `Stop` until it does) in one install.
 
@@ -58,6 +68,16 @@ The repo is its own marketplace (`balaji-g42`). Inside Claude Code:
 /plugin marketplace add balaji-g42/project-agent-memory
 /plugin install pam@balaji-g42
 ```
+
+Installing from `/plugin` opens a dialog (needs Claude Code v2.1.271 or later):
+
+| Field | Meaning |
+|---|---|
+| Store | `cloud` (default) or `local` |
+| pREST URL, pREST JWT key | cloud only; the key is masked and kept in Claude Code's secure storage |
+| pREST database, pREST admin name | cloud only; default `memory` and `admin` |
+
+The answers are used once: on first start, cloud with a URL and key writes `~/mcp/project-agent-memory/config.json`, which is the only file PAM reads afterwards. With `local`, or a missing URL or key, Claude tells you at session start what to run. Change values later with `/plugin configure pam@balaji-g42` only before `config.json` exists; after that, edit it or run `npx -y project-agent-memory setup --modify --prest-url <url>`.
 
 Updates: third-party marketplaces do not auto-update by default. Turn it on once with `/plugin marketplace configure balaji-g42`, or in `settings.json`:
 
@@ -74,100 +94,17 @@ git clone https://github.com/balaji-g42/project-agent-memory
 claude --plugin-dir ./project-agent-memory
 ```
 
-The server, the CLI and the hooks read their settings from `~/mcp/project-agent-memory/config.json` (keys match the environment variables below, e.g. `{"MEMORY_BACKEND": "qdrant", "QDRANT_URL": "...", "QDRANT_API_KEY": "..."}`). A non-empty environment variable overrides the file; defaults apply when neither is set. Validate the manifest any time with `claude plugin validate .`.
+The server, the CLI and the hooks read their settings from `~/mcp/project-agent-memory/config.json` (keys match the environment variables below, e.g. `{"MEMORY_BACKEND": "postgres", "PREST_URL": "...", "PREST_JWT_KEY": "..."}`). A non-empty environment variable overrides the file; defaults apply when neither is set. Validate the manifest any time with `claude plugin validate .`.
 
 Includes: `.mcp.json` (server registration), `skill/` (agent skill), `hooks/` (`SessionStart` / `PostToolUse` / `Stop`), `commands/memory-sync.md` (`/memory-sync`).
 
-### 2. Agent Skill only
-
-Just the "when and how to use these tools" instructions - no hooks, no bundled server registration. Pair it with a manual MCP config (option 3).
-
-- **Claude Code**: copy `skill/*` into `.claude/skills/project-agent-memory/` (project) or `~/.claude/skills/project-agent-memory/` (global)
-- **Claude.ai**: zip `skill/` and upload via Settings → Features → Skills
-
-See [`skill/README.md`](skill/README.md).
-
-### 3. MCP server only (manual)
-
-Register the server yourself - no skill, no hooks.
-
-```bash
-npx -y project-agent-memory
-```
-
-Or from source:
-
-```bash
-git clone https://github.com/balaji-g42/project-agent-memory
-cd project-agent-memory
-npm install
-npm run build
-node dist/index.js
-```
-
-```json
-{
-  "mcpServers": {
-    "mem": {
-      "command": "npx",
-      "args": ["-y", "project-agent-memory@3.4.4"],
-      "env": {
-        "QDRANT_URL": "http://localhost:6333"
-      }
-    }
-  }
-}
-```
-
-Client-specific templates are in [`skill/`](skill/): `claude-config.example.json`, `vscode-mcp-config.example.json`, `cursor-config.example.json`.
-
 ## Setup
 
-### 1. Storage backend
+### 1. Store
 
-Pick one. `MEMORY_BACKEND` defaults to `qdrant`, so existing deployments need no changes.
+PAM stores memories in PostgreSQL with the `vector` (pgvector) extension. The server doesn't connect to Postgres directly - it goes through [pREST](https://prest.dev), which exposes registered SQL queries over HTTP.
 
-#### Qdrant (default)
-
-```bash
-docker run -p 6333:6333 -v ./qdrant_storage:/qdrant/storage qdrant/qdrant
-```
-
-```env
-MEMORY_BACKEND=qdrant
-QDRANT_URL=http://localhost:6333
-QDRANT_API_KEY=
-```
-
-#### PostgreSQL / pgvector (via pREST)
-
-`MEMORY_BACKEND=postgres` doesn't connect to Postgres directly - it goes through [pREST](https://prest.dev), which exposes registered SQL queries over HTTP. You need both Postgres (with `vector`) and pREST reachable:
-
-```yaml
-services:
-  postgres:
-    image: pgvector/pgvector:pg17
-    environment:
-      POSTGRES_PASSWORD: postgres
-      POSTGRES_DB: memory
-    volumes:
-      - ./pg_data:/var/lib/postgresql/data
-    ports:
-      - "5432:5432"
-
-  prest:
-    image: prest/prest
-    environment:
-      PREST_PG_HOST: postgres
-      PREST_PG_USER: postgres
-      PREST_PG_PASS: postgres
-      PREST_PG_DATABASE: memory
-      PREST_JWT_KEY: change-me
-    ports:
-      - "3000:3000"
-    depends_on:
-      - postgres
-```
+`setup` with the Local store starts both in Docker from [`stack/pgvector/compose.yml`](stack/pgvector/compose.yml), copied to `~/mcp/project-agent-memory/stack/pgvector/` with generated secrets. To run your own store, use that file as the template. Point PAM at it with:
 
 ```env
 MEMORY_BACKEND=postgres
@@ -177,26 +114,24 @@ PREST_REGISTER_ADMIN=admin
 PREST_DATABASE=memory
 ```
 
-The `vector` extension, both tables (`memory_collections`, `memory_points`) and the registered pREST queries the server calls are created automatically on first connect - no manual migration step. `PREST_JWT_KEY` must match the key pREST's own config was started with (used to sign the admin bearer token for registered-query calls). See [`instructions/migration_plan.md/plan.md`](instructions/migration_plan.md/plan.md) §4 for the schema and design notes. If you have existing data in Qdrant and want to move it into Postgres, see [Migrating Qdrant data into Postgres](#migrating-qdrant-data-into-postgres) below.
+The `vector` extension, both tables (`memory_collections`, `memory_points`) and the registered pREST queries the server calls are created automatically on first connect - no manual migration step. `PREST_JWT_KEY` must match the key pREST's own config was started with (used to sign the admin bearer token for registered-query calls). See [`instructions/migration_plan.md/plan.md`](instructions/migration_plan.md/plan.md) §4 for the schema and design notes. If you have existing data in Qdrant, move it with [Migrating Qdrant data into Postgres](#migrating-qdrant-data-into-postgres) below.
 
 ### 2. Configuration
 
-Minimum - everything else has a working default:
+Settings live in `~/mcp/project-agent-memory/config.json`, which `setup` writes. Keys match the names below. Minimum - everything else has a working default:
 
 ```env
-QDRANT_URL=http://localhost:6333
+MEMORY_BACKEND=postgres
+PREST_URL=http://localhost:3000
+PREST_JWT_KEY=change-me
 ```
 
 Common settings:
 
 ```env
-MEMORY_BACKEND=qdrant
+MEMORY_BACKEND=postgres
 POOL_SIZE=10
 
-QDRANT_URL=http://localhost:6333
-QDRANT_API_KEY=
-
-# postgres backend only
 PREST_URL=http://localhost:3000
 PREST_JWT_KEY=
 PREST_REGISTER_ADMIN=admin
@@ -216,7 +151,7 @@ OPENROUTER_API_KEY=
 
 The full environment-variable reference, including the Postgres table, is in [`skill/MCP-CONFIG.md`](skill/MCP-CONFIG.md).
 
-**Changing `VECTOR_DIM` destroys data on Qdrant.** On the next call the server sees the size mismatch against the stored collection, warns on stderr, deletes that collection and recreates it empty. On Postgres the vector column width is fixed at schema-creation time; a mismatch instead throws a descriptive error and changes nothing.
+**`VECTOR_DIM` is fixed per database.** The vector column width is set when the schema is created; a mismatch throws a descriptive error and changes nothing.
 
 ### Embedding providers
 
@@ -291,169 +226,11 @@ Plugin hooks built on it:
 
 The hooks only act on the graph after a first `op=index`.
 
-### Migrating from memory-qdrant-mcp v2.x
-
-The package was renamed `memory-qdrant-mcp` → `project-agent-memory` at v3.0. Same server, same Qdrant collections (`memory_bank_<project>` in both versions), so **your existing data carries over untouched** - only the package name, the tool surface and some config keys change.
-
-**1. Tools: 35 → 7.** Every v2 tool name is gone. The per-tool mapping is in [`skill/SKILL.md`](skill/SKILL.md).
-
-**2. Config keys.** Everything not listed here is unchanged.
-
-| v2.x | v3.0 | Notes |
-|------|------|-------|
-| `QDRANT_POOL_SIZE` | `POOL_SIZE` | Old name still read as a fallback; applies to whichever backend `MEMORY_BACKEND` selects |
-| `DEFAULT_TOP_K_MEMORY_QUERY` | *(removed)* | No longer read. Pass `limit` per query in `memory_read` instead |
-| `EMBEDDING_PROVIDER=fastembed` | `EMBEDDING_PROVIDER=onnx` | `onnx` is the new default and runs in-process on CPU |
-| `EMBEDDING_PROVIDER=ollama` | `EMBEDDING_PROVIDER=openai` + `OPENAI_BASE_URL=http://localhost:11434/v1` | Ollama is now reached through the OpenAI-compatible provider. `OLLAMA_API_URL` still exists but only drives the **summarizer** |
-| `EMBEDDING_MODEL=qwen/qwen3-embedding-8b` | `EMBEDDING_MODEL=nomic-ai/nomic-embed-text-v1.5` | New default, 768 dims |
-| `VECTOR_DIM` default `3072` | default `768` | **Read the warning below before you start the v3 server** |
-| *(none)* | `MEMORY_BACKEND` | Defaults to `qdrant`, so a v2 deployment needs no change |
-
-**`VECTOR_DIM` is the one that will bite you.** If your v2 collections were built at 3072 and you start v3 without setting `VECTOR_DIM`, the server sees 768 against a 3072 collection and refuses every call on it with an error naming the stored size. Nothing is deleted. Either pin `VECTOR_DIM` (and `EMBEDDING_PROVIDER`/`EMBEDDING_MODEL`) to what v2 used, or re-embed the collection in place with the v3 model:
-
-```bash
-npx -p project-agent-memory project-agent-memory-cli migrate <project_name> --dry-run
-npx -p project-agent-memory project-agent-memory-cli migrate <project_name>   # or --all
-```
-
-`migrate` copies the collection to `memory_bank_<project_name>_backup` and checks the count, then rebuilds `memory_bank_<project_name>` at the current `VECTOR_DIM`, re-embedding every point from its stored `content` with the current `EMBEDDING_PROVIDER`/`EMBEDDING_MODEL`. Ids and payloads are kept, and no v2 API key is needed. If it stops part way, run it again with `--resume`. The backup is kept; once you have checked the result, delete it with `memory_admin op=delete_collection project_name=<project_name>_backup`. Qdrant only. Restart the MCP server afterwards.
-
-**3. Update the MCP registration.** The command changes in both deployment shapes.
-
-Local (embeddings computed on this machine, Qdrant on localhost):
-
-```json
-{
-  "mcpServers": {
-    "mem": {
-      "command": "npx",
-      "args": ["-y", "project-agent-memory@3.4.4"],
-      "env": {
-        "QDRANT_URL": "http://localhost:6333",
-        "VECTOR_DIM": "768",
-        "EMBEDDING_PROVIDER": "onnx",
-        "EMBEDDING_MODEL": "nomic-ai/nomic-embed-text-v1.5"
-      }
-    }
-  }
-}
-```
-
-Self-hosted / cloud Qdrant (remote instance, API key, embeddings still local):
-
-```json
-{
-  "mcpServers": {
-    "mem": {
-      "command": "npx",
-      "args": ["-y", "project-agent-memory@3.4.4"],
-      "env": {
-        "MEMORY_BACKEND": "qdrant",
-        "QDRANT_URL": "https://qdrant.example.com",
-        "QDRANT_API_KEY": "...",
-        "POOL_SIZE": "10",
-        "VECTOR_DIM": "768",
-        "DISTANCE_METRIC": "Cosine",
-        "EMBEDDING_PROVIDER": "onnx",
-        "EMBEDDING_MODEL": "nomic-ai/nomic-embed-text-v1.5",
-        "ONNX_DTYPE": "q8",
-        "SUMMARIZER_PROVIDER": "openrouter",
-        "SUMMARIZER_MODEL": "openai/gpt-oss-20b:free",
-        "OPENROUTER_API_KEY": "..."
-      }
-    }
-  }
-}
-```
-
-On Windows, `"command": "npx"` may need to be `"command": "cmd", "args": ["/c", "npx", "-y", "project-agent-memory"]`.
-
-**4. If you want to land on the Postgres backend instead.** v2 had no Postgres backend - it was Qdrant-only - so this is an upgrade *and* a backend switch, and the data has to be copied across. Do it in this order:
-
-*a. Decide the embedding model first.* This is the whole difficulty. The migration script copies vectors verbatim; it does not re-embed. v2's default was `qwen/qwen3-embedding-8b` at 3072 dims, v3's is `nomic-ai/nomic-embed-text-v1.5` at 768. Vectors from two different models are not comparable, so if you migrate 3072-dim v2 points into a 768-dim collection and then let v3 write new memories with `onnx`, every similarity score between the old and new rows is meaningless - searches will look like they work and quietly rank wrong. Pick one:
-
-| | Do this | Cost |
-|---|---|---|
-| **Keep v2's embeddings** | Set `VECTOR_DIM=3072` and the same `EMBEDDING_PROVIDER`/`EMBEDDING_MODEL` v2 used, then migrate | v2's `fastembed` and `ollama` embedding providers don't exist in v3, so this only works if v2 used `openrouter` or `gemini` |
-| **Re-embed on v3 (recommended)** | Run `project-agent-memory-cli migrate` on Qdrant first (above), then copy with the script at `VECTOR_DIM=768` | One extra step |
-
-Migrating anyway and re-embedding later is possible - `memory_update` re-embeds the row it touches - but there is no bulk re-embed command.
-
-*b. Stand up Postgres + pgvector + pREST* as in [PostgreSQL / pgvector (via pREST)](#postgresql--pgvector-via-prest) above. No manual DDL: the migration script creates the `vector` extension, `memory_collections`, `memory_points`, the indexes and the registered pREST queries itself, and is idempotent.
-
-*c. Copy the data.* Point ids and payloads are preserved 1:1; re-running is an upsert, so a failed run is safe to repeat.
-
-```bash
-node skill/migrate-qdrant-to-pgvector.mjs --project <your-project> \
-  --qdrant-url https://qdrant.example.com --qdrant-api-key ... \
-  --prest-url http://localhost:3000 --prest-jwt-key change-me \
-  --vector-dim 3072 \
-  --dry-run
-```
-
-Drop `--dry-run` once the reported counts look right. Use `--all` instead of `--project` to move every collection on the Qdrant server in one pass. Full flag list via `--help`.
-
-*d. Switch the MCP registration* to the Postgres backend. Local:
-
-```json
-{
-  "mcpServers": {
-    "mem": {
-      "command": "npx",
-      "args": ["-y", "project-agent-memory@3.4.4"],
-      "env": {
-        "MEMORY_BACKEND": "postgres",
-        "PREST_URL": "http://localhost:3000",
-        "PREST_JWT_KEY": "change-me",
-        "PREST_REGISTER_ADMIN": "admin",
-        "PREST_DATABASE": "memory",
-        "VECTOR_DIM": "768",
-        "EMBEDDING_PROVIDER": "onnx",
-        "EMBEDDING_MODEL": "nomic-ai/nomic-embed-text-v1.5"
-      }
-    }
-  }
-}
-```
-
-Self-hosted / cloud Postgres (pREST sits in front of it; the server never opens a Postgres TCP connection of its own):
-
-```json
-{
-  "mcpServers": {
-    "mem": {
-      "command": "npx",
-      "args": ["-y", "project-agent-memory@3.4.4"],
-      "env": {
-        "MEMORY_BACKEND": "postgres",
-        "PREST_URL": "https://prest.example.com",
-        "PREST_JWT_KEY": "...",
-        "PREST_REGISTER_ADMIN": "admin",
-        "PREST_DATABASE": "memory",
-        "POOL_SIZE": "10",
-        "VECTOR_DIM": "768",
-        "DISTANCE_METRIC": "Cosine",
-        "EMBEDDING_PROVIDER": "onnx",
-        "EMBEDDING_MODEL": "nomic-ai/nomic-embed-text-v1.5",
-        "ONNX_DTYPE": "q8",
-        "SUMMARIZER_PROVIDER": "openrouter",
-        "SUMMARIZER_MODEL": "openai/gpt-oss-20b:free",
-        "OPENROUTER_API_KEY": "..."
-      }
-    }
-  }
-}
-```
-
-`PREST_JWT_KEY` must be the same key pREST itself was started with. `QDRANT_URL`/`QDRANT_API_KEY` are ignored once `MEMORY_BACKEND=postgres`, so you can leave them in place during the cutover and remove them after.
-
-*e. Note the different failure mode.* On both backends a `VECTOR_DIM` mismatch throws a descriptive error and changes nothing. On Postgres the `vector(n)` column width is also fixed at schema-creation time, which means the `VECTOR_DIM` you migrate at is permanent for that database short of recreating the table.
-
-See [Migrating Qdrant data into Postgres](#migrating-qdrant-data-into-postgres) below for the script's dimension-handling details.
-
 ### Migrating Qdrant data into Postgres
 
-`skill/migrate-qdrant-to-pgvector.mjs` is a one-time, one-way copy of every point in a Qdrant collection into the Postgres backend's schema, through the same pREST endpoint the server itself uses. It's only needed if you have existing Qdrant data and want to start using `MEMORY_BACKEND=postgres` with it - the two backends are otherwise independent and nothing else moves data between them.
+`skill/migrate-qdrant-to-pgvector.mjs` is a one-time, one-way copy of every point in a Qdrant collection into the Postgres backend's schema, through the same pREST endpoint the server itself uses. Use it once if you have memory in Qdrant from an older setup or from `memory-qdrant-mcp` v2.x.
+
+The script copies vectors as they are, it does not re-embed. If the Qdrant data came from another embedding model, re-embed it in Qdrant first with `MEMORY_BACKEND=qdrant QDRANT_URL=<url> npx -p project-agent-memory project-agent-memory-cli migrate <project_name> --dry-run` (then without `--dry-run`); otherwise old and new entries rank wrong against each other.
 
 ```bash
 node skill/migrate-qdrant-to-pgvector.mjs --project project-agent-memory \
@@ -466,7 +243,7 @@ Source vectors of any dimension are supported: if the Qdrant collection's vector
 
 ## Upgrading to 3.4.0
 
-Nothing to run. On start the server adds a public settings point to every existing project; entries are not rewritten, and entries without a `visibility` flag inherit the project default (public). Existing memory therefore becomes visible to other projects: review old entries for anything sensitive and mark it `private` before upgrading, or run `project-agent-memory-cli upgrade --all --private a,b` to make chosen projects private first. Qdrant needs a server that supports filtered upserts (`update_filter`, tested on 1.19.1).
+Nothing to run. On start the server adds a public settings point to every existing project; entries are not rewritten, and entries without a `visibility` flag inherit the project default (public). Existing memory therefore becomes visible to other projects: review old entries for anything sensitive and mark it `private` before upgrading, or run `project-agent-memory-cli upgrade --all --private a,b` to make chosen projects private first.
 
 ## Testing
 
@@ -486,7 +263,7 @@ npm run build
 npm test
 ```
 
-`tests/hive.test.ts` covers cross-project access and runs on either backend (`MEMORY_BACKEND=qdrant QDRANT_URL=...` or `postgres` with `PREST_URL`).
+`tests/hive.test.ts` covers cross-project access (`MEMORY_BACKEND=postgres` with `PREST_URL`).
 
 Smoke test over stdio:
 
@@ -554,7 +331,6 @@ MIT
 ## Resources
 
 - [Model Context Protocol](https://modelcontextprotocol.io)
-- [Qdrant](https://qdrant.tech)
 - [pgvector](https://github.com/pgvector/pgvector)
 - [Transformers.js](https://huggingface.co/docs/transformers.js)
 - [OpenRouter](https://openrouter.ai)
