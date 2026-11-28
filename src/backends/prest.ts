@@ -197,6 +197,12 @@ class PrestVectorClient implements VectorClient {
         );
         await registerPrestQuery(
             "memory",
+            "setup_timestamp_idx",
+            "SELECT 1",
+            `CREATE INDEX IF NOT EXISTS memory_points_timestamp_idx ON memory_points (collection, (payload->>'timestamp') COLLATE "C" DESC NULLS LAST, id)`
+        );
+        await registerPrestQuery(
+            "memory",
             "setup_filter_match_fn",
             "SELECT 1",
             `CREATE OR REPLACE FUNCTION memory_filter_match(p_payload jsonb, p_filter jsonb) RETURNS boolean AS $fn$
@@ -245,6 +251,7 @@ class PrestVectorClient implements VectorClient {
             "setup_payload_idx",
             "setup_embedding_idx",
             "setup_updated_idx",
+            "setup_timestamp_idx",
             "setup_filter_match_fn"
         ]) {
             await execWrite("memory", name, {});
@@ -286,6 +293,15 @@ class PrestVectorClient implements VectorClient {
              {{if isSet "filter_json"}} AND memory_filter_match(payload, {{sqlVal "filter_json"}}::jsonb) {{end}}
              ORDER BY updated_at DESC
              LIMIT {{sqlVal "limit"}}`
+        );
+        await registerPrestQuery(
+            "memory",
+            "scroll_page",
+            `SELECT id, payload FROM memory_points
+             WHERE collection = {{sqlVal "collection"}}
+             {{if isSet "filter_json"}} AND memory_filter_match(payload, {{sqlVal "filter_json"}}::jsonb) {{end}}
+             ORDER BY (payload->>'timestamp') COLLATE "C" DESC NULLS LAST, id
+             LIMIT {{sqlVal "limit"}} OFFSET {{sqlVal "offset"}}`
         );
 
         await registerPrestQuery(
@@ -484,12 +500,15 @@ class PrestVectorClient implements VectorClient {
 
     async scroll(
         name: string,
-        options: { filter?: Filter; limit?: number; with_payload?: boolean; with_vector?: boolean }
-    ): Promise<{ points: Array<{ id: string; payload?: Record<string, any> }>; next_page_offset: null }> {
+        options: { filter?: Filter; limit?: number; offset?: string | number; with_payload?: boolean; with_vector?: boolean }
+    ): Promise<{ points: Array<{ id: string; payload?: Record<string, any> }>; next_page_offset: number | null }> {
         await this.ensureSchema();
-        const rows = await execRead("memory", "scroll_points", {
+        const limit = options.limit ?? 10;
+        const offset = Number(options.offset) || 0;
+        const rows = await execRead("memory", "scroll_page", {
             collection: name,
-            limit: options.limit ?? 10,
+            limit,
+            offset,
             filter_json: options.filter ? JSON.stringify(options.filter) : undefined
         });
         return {
@@ -497,7 +516,7 @@ class PrestVectorClient implements VectorClient {
                 id: row.id,
                 ...(options.with_payload === false ? {} : { payload: row.payload })
             })),
-            next_page_offset: null
+            next_page_offset: rows.length === limit ? offset + limit : null
         };
     }
 

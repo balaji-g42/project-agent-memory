@@ -342,6 +342,7 @@ async function listMemory(projectName: string, memoryType: string | null = null,
     mustFilter.push(...metadataFilterClauses(metadataFilter), ...authorClauses(filters.author));
 
     const points: any[] = [];
+    const newestFirst = config.MEMORY_BACKEND === "postgres";
     let offset: string | number | null | undefined;
     do {
         const page = await client.scroll(collectionName, {
@@ -353,6 +354,7 @@ async function listMemory(projectName: string, memoryType: string | null = null,
         });
         points.push(...page.points);
         offset = page.next_page_offset;
+        if (newestFirst && points.filter((point: any) => !String(point.payload?.content ?? "").startsWith(PLACEHOLDER_PREFIX)).length >= limit) break;
     } while (offset != null);
 
     return sinceOnly(points
@@ -496,7 +498,7 @@ async function updateMemory(projectName: string, memoryId: string, content?: str
             ...(foreign ? { previous: snapshotOf(previousPayload) } : {})
         }, previousPayload);
 
-        if (foreign) await archiveSuperseded(projectName, pointId, previous.vector as number[], previousPayload);
+        await archiveSuperseded(projectName, pointId, previous.vector as number[], previousPayload);
         await client.upsert(collectionName, {
             wait: true,
             update_mode: "update_only",
@@ -518,12 +520,24 @@ async function updateMemory(projectName: string, memoryId: string, content?: str
     }
 }
 
+function assertCanDelete(records: Array<{ id: string | number; payload?: Record<string, any> | null }>): void {
+    if (config.PAM_ADMIN_USER && USER_ID === config.PAM_ADMIN_USER) return;
+    const refused = records.filter(record => {
+        const author = record.payload?.created_by_user ?? record.payload?.written_by_user;
+        return author && author !== USER_ID;
+    });
+    if (refused.length > 0) {
+        throw new Error(`Only the author or admin can delete ${refused.map(record => record.id).join(", ")}; use memory_update instead.`);
+    }
+}
+
 async function deleteMemory(projectName: string, memoryIds: string[], caller: string = projectName): Promise<number> {
     if (caller !== projectName) {
         if (!(await bankExists(projectName))) return 0;
         const visibility = await projectVisibility(projectName);
         const records = await client.retrieve(bankName(projectName), { ids: memoryIds.map(toPointId), with_payload: true, with_vector: true });
         const visible = records.filter(record => isVisibleToForeign(record.payload, visibility));
+        assertCanDelete(visible);
         for (const record of visible) {
             await archiveDeleted(projectName, caller, record.id, record.vector as number[], record.payload ?? {});
         }
@@ -536,10 +550,11 @@ async function deleteMemory(projectName: string, memoryIds: string[], caller: st
 
     const collectionName = await initMemoryBank(projectName);
 
-    const existing = await client.retrieve(collectionName, { ids: memoryIds.map(toPointId), with_payload: false });
+    const existing = await client.retrieve(collectionName, { ids: memoryIds.map(toPointId), with_payload: true });
     if (existing.length === 0) {
         return 0;
     }
+    assertCanDelete(existing);
 
     await client.delete(collectionName, { wait: true, points: existing.map((point: { id: string | number }) => point.id) });
     cacheUtils.invalidateProjectCache(projectName);

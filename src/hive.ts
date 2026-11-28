@@ -197,15 +197,23 @@ export async function listProjects(exclude: string): Promise<Array<Record<string
     return rows.filter((row): row is Record<string, any> => row !== null).sort((a, b) => a.project.localeCompare(b.project));
 }
 
+async function scrollAll(collection: string, filter: { must: Clause[] }, withPayload = true): Promise<Array<{ id: string | number; payload?: Record<string, any> }>> {
+    const seen = new Map<string | number, { id: string | number; payload?: Record<string, any> }>();
+    let offset: string | number | null | undefined;
+    do {
+        const page = await client.scroll(collection, { filter, limit: ARCHIVE_SCAN, offset: offset ?? undefined, with_payload: withPayload, with_vector: false });
+        const before = seen.size;
+        for (const p of page.points) seen.set(p.id, p);
+        if (seen.size === before) break;
+        offset = page.next_page_offset;
+    } while (offset != null);
+    return [...seen.values()];
+}
+
 export async function listArchive(project: string, limit = 50, filters: { author?: string; since?: string } = {}): Promise<Array<Record<string, any>>> {
     if (!(await archiveExists(project))) return [];
-    const page = await client.scroll(archiveName(project), {
-        filter: { must: [{ key: "kind", match: { value: "deleted" } }, ...(filters.author ? [{ key: "deleted_by_user", match: { value: filters.author } }] : [])] },
-        limit: ARCHIVE_SCAN,
-        with_payload: true,
-        with_vector: false
-    });
-    return page.points
+    const points = await scrollAll(archiveName(project), { must: [{ key: "kind", match: { value: "deleted" } }, ...(filters.author ? [{ key: "deleted_by_user", match: { value: filters.author } }] : [])] });
+    return points
         .map(p => ({
             id: p.id,
             type: p.payload?.type,
@@ -221,13 +229,8 @@ export async function listArchive(project: string, limit = 50, filters: { author
 
 export async function historyOf(project: string, memoryId: string, limit = 10): Promise<Array<Record<string, any>>> {
     if (!(await archiveExists(project))) return [];
-    const page = await client.scroll(archiveName(project), {
-        filter: { must: [{ key: "of", match: { value: memoryId } }, { key: "kind", match: { value: "superseded" } }] },
-        limit: ARCHIVE_SCAN,
-        with_payload: true,
-        with_vector: false
-    });
-    return page.points
+    const points = await scrollAll(archiveName(project), { must: [{ key: "of", match: { value: memoryId } }, { key: "kind", match: { value: "superseded" } }] });
+    return points
         .map(p => ({ version: versionOf(p.payload), content: p.payload?.content, written_by: p.payload?.written_by, written_by_session: p.payload?.written_by_session, written_by_user: p.payload?.written_by_user, timestamp: p.payload?.timestamp }))
         .sort((a, b) => b.version - a.version)
         .slice(0, limit);
@@ -239,13 +242,8 @@ export async function verifyChain(project: string, ids: string[]): Promise<Array
         const [current] = await client.retrieve(bankName(project), { ids: [id], with_payload: true });
         const records: Array<Record<string, any>> = current?.payload ? [current.payload] : [];
         if (hasArchive) {
-            const page = await client.scroll(archiveName(project), {
-                filter: { must: [{ key: "of", match: { value: id } }, { key: "kind", match: { value: "superseded" } }] },
-                limit: ARCHIVE_SCAN,
-                with_payload: true,
-                with_vector: false
-            });
-            records.push(...page.points.map(p => p.payload ?? {}));
+            const points = await scrollAll(archiveName(project), { must: [{ key: "of", match: { value: id } }, { key: "kind", match: { value: "superseded" } }] });
+            records.push(...points.map(p => p.payload ?? {}));
         }
         if (records.length === 0) return { id, ok: false, error: "not found" };
         records.sort((a, b) => versionOf(a) - versionOf(b));
@@ -285,13 +283,7 @@ export async function purgeArchive(project: string, ids: string[]): Promise<numb
     const archive = archiveName(project);
     let purged = 0;
     for (const id of ids) {
-        const history = await client.scroll(archive, {
-            filter: { must: [{ key: "of", match: { value: id } }] },
-            limit: ARCHIVE_SCAN,
-            with_payload: false,
-            with_vector: false
-        });
-        const found = history.points.map(p => p.id);
+        const found = (await scrollAll(archive, { must: [{ key: "of", match: { value: id } }] }, false)).map(p => p.id);
         if (found.length === 0) continue;
         await client.delete(archive, { wait: true, points: found });
         purged++;

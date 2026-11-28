@@ -25,6 +25,7 @@ export interface Config {
     PREST_URL: string | null;
     PREST_JWT_KEY: string | null;
     PREST_REGISTER_ADMIN: string;
+    PAM_ADMIN_USER: string | null;
     PREST_DATABASE: string;
     CACHE_TTL_SECONDS: number;
     EMBEDDING_CACHE_SIZE: number;

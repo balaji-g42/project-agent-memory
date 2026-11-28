@@ -71,6 +71,7 @@ const config: Config = {
     PREST_URL: setting("PREST_URL") || null,
     PREST_JWT_KEY: setting("PREST_JWT_KEY") || null,
     PREST_REGISTER_ADMIN: setting("PREST_REGISTER_ADMIN") || "admin",
+    PAM_ADMIN_USER: setting("PAM_ADMIN_USER") || null,
     PREST_DATABASE: setting("PREST_DATABASE") || "memory",
     // Performance optimization settings
     POOL_SIZE: parseInt(setting("POOL_SIZE") || setting("QDRANT_POOL_SIZE") || "10"),
