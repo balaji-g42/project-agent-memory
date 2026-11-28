@@ -9,7 +9,7 @@ import type {
 } from "../types.js";
 
 import { getEmbeddingProvider } from "../embeddings.js";
-import { MAX_TEXT_LENGTH_FOR_EMBEDDING } from "../constants.js";
+import { MAX_TEXT_LENGTH_FOR_EMBEDDING, MAX_ENTRY_LENGTH, DUPLICATE_SCORE } from "../constants.js";
 import config from "../config.js";
 import {
     DEFAULT_HEAT,
@@ -48,8 +48,19 @@ function authorClauses(author?: string): any[] {
     return author ? [{ key: "written_by_user", match: { value: author } }] : [];
 }
 
-function sinceOnly<T extends { timestamp: string }>(rows: T[], since?: string): T[] {
-    return since ? rows.filter(row => String(row.timestamp) >= since) : rows;
+function sinceOnly<T extends { timestamp: string; metadata?: Record<string, any> }>(rows: T[], since?: string): T[] {
+    const now = new Date().toISOString();
+    return rows.filter(row => (!since || String(row.timestamp) >= since) && !(row.metadata?.expires_at && String(row.metadata.expires_at) <= now));
+}
+
+function checkWrite(content: string | undefined, metadata: Record<string, any> | undefined): void {
+    if (content !== undefined && content.length > MAX_ENTRY_LENGTH) {
+        throw new Error(`Content is ${content.length} characters; the limit is ${MAX_ENTRY_LENGTH}. Split it into smaller entries.`);
+    }
+    const expires = metadata?.expires_at;
+    if (expires !== undefined && (typeof expires !== "string" || Number.isNaN(Date.parse(expires)))) {
+        throw new Error("metadata.expires_at must be an ISO timestamp, e.g. 2026-12-31T00:00:00.000Z");
+    }
 }
 
 /**
@@ -426,7 +437,8 @@ async function createMemory(
     id: string | null,
     metadata: Record<string, any>,
     isPrivate?: boolean
-): Promise<string[]> {
+): Promise<{ ids: string[]; similar?: { id: string | number; score: number } }> {
+    checkWrite(content, metadata);
     const project = target ?? caller;
     const visibility = visibilityFromFlag(isPrivate);
     if (project !== caller) {
@@ -439,13 +451,17 @@ async function createMemory(
             if (existing) throw new Error(`${id} already exists in ${project}; use memory_update with expected_version`);
         }
     }
-    return logMemoryChunked(project, memoryType, content, id, metadata, { writtenBy: caller, visibility });
+    const checkDuplicate = project === caller && !id && content.length <= MAX_TEXT_LENGTH_FOR_EMBEDDING && (config.DISTANCE_METRIC || "Cosine") === "Cosine";
+    const [match] = checkDuplicate ? await queryMemory(project, content, memoryType, 1) : [];
+    const ids = await logMemoryChunked(project, memoryType, content, id, metadata, { writtenBy: caller, visibility });
+    return match && match.score >= DUPLICATE_SCORE ? { ids, similar: { id: match.id, score: match.score } } : { ids };
 }
 
 async function updateMemory(projectName: string, memoryId: string, content?: string, metadata?: Record<string, any>, options: UpdateOptions = {}): Promise<{ version: number; private?: boolean }> {
     const caller = options.caller ?? projectName;
     const foreign = caller !== projectName;
     const notFound = () => new Error(`Memory ${memoryId} not found in project ${projectName}`);
+    checkWrite(content, metadata);
 
     let visibilityDefault: Visibility = "public";
     if (foreign) {

@@ -20,4 +20,6 @@ export const MAX_CHUNKS_PER_TEXT = 10; // Maximum number of chunks to generate
 
 // Fallback configuration
 export const MAX_TEXT_LENGTH_FOR_EMBEDDING = 5000; // Characters before chunking/summarization
+export const MAX_ENTRY_LENGTH = 50000;
+export const DUPLICATE_SCORE = 0.95;
 export const MAX_SUMMARY_LENGTH = 1000; // Target summary length
