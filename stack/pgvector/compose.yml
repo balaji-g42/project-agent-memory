@@ -2,7 +2,7 @@ name: memory-postgres
 
 services:
   postgres:
-    image: pgvector/pgvector:pg17
+    image: pgvector/pgvector:0.8.7-pg17
     restart: unless-stopped
     environment:
       - POSTGRES_DB=memory
@@ -24,7 +24,7 @@ services:
     pids_limit: 200
 
   prest:
-    image: prest/prest:v2.4.2
+    image: prest/prest:v2.6.0
     restart: unless-stopped
     entrypoint: ["/bin/sh", "-c"]
     command:

@@ -119,7 +119,7 @@ describe('PostToolUseFailure', () => {
     });
 });
 
-describe('PreToolUse Grep/Glob gate', () => {
+describe('PreToolUse Grep/Glob/Read gate', () => {
     const indexed = () => fs.writeFileSync(state(`codegraph-${projectName}.json`), JSON.stringify({ indexed: true, nodes: 1 }));
     const grep = () => run({ hook_event_name: 'PreToolUse', session_id: 's4', cwd: project, tool_name: 'Grep', tool_input: { pattern: 'x' } });
 
@@ -127,6 +127,19 @@ describe('PreToolUse Grep/Glob gate', () => {
         indexed();
         const out = JSON.parse(grep());
         expect(out.hookSpecificOutput.permissionDecision).toBe('deny');
+    });
+
+    it('denies Read on an indexed project until the graph has been queried', () => {
+        indexed();
+        const out = JSON.parse(run({ hook_event_name: 'PreToolUse', session_id: 's4', cwd: project, tool_name: 'Read', tool_input: { file_path: 'x' } }));
+        expect(out.hookSpecificOutput.permissionDecision).toBe('deny');
+    });
+
+    it('adds the plan rule on edits to a docs plan file and nothing on other edits', () => {
+        indexed();
+        const edit = (file_path: string) => run({ hook_event_name: 'PreToolUse', session_id: 's4', cwd: project, tool_name: 'Edit', tool_input: { file_path } });
+        expect(JSON.parse(edit(path.join(project, 'docs', 'plan-x.md'))).hookSpecificOutput.additionalContext).toContain('**Done** (commit)');
+        expect(edit(path.join(project, 'src', 'a.ts'))).toBe('');
     });
 
     it('allows Grep once a code_graph query has been recorded', () => {

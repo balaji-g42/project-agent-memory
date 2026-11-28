@@ -171,7 +171,7 @@ RULES:
   1. As things settle, not batched at the end: memory_create the decision, progress line or
      pattern. Mistakes: a decisionLog entry now, and the rule as a systemPatterns entry.
   2. Focus changed: memory_context with active_context to patch it.
-  3. Finding code: code_graph op=query (symbol, callers, callees) before Grep or Glob.
+  3. Finding code: code_graph op=query (symbol, callers, callees) before Grep, Glob or Read.
   4. If the memory tools are unavailable: say so in one line and continue without persistence.
   5. Repeated mistakes: memory_read the pattern first, update it with metadata repeated=true
      instead of duplicating, and check it before similar work.
@@ -558,6 +558,9 @@ function onUserPromptSubmit(payload) {
 }
 
 function onPreToolUse(payload) {
+  if (/^(Edit|Write|MultiEdit)$/.test(payload.tool_name || "")) {
+    return PLAN_FILE.test((payload.tool_input || {}).file_path || "") ? PLAN_RULE : "";
+  }
   if (isVault()) return "";
   if (fs.existsSync(codeGraphUsedPath(payload))) return "";
   const name = projectName(payload.cwd || process.cwd());
@@ -570,7 +573,7 @@ function onPreToolUse(payload) {
       fs.writeFileSync(nudged, "", "utf8");
     } catch {}
     return (
-      `The code graph for ${name} is not indexed. Run code_graph op=index root=${payload.cwd || process.cwd()} now; Grep/Glob are ` +
+      `The code graph for ${name} is not indexed. Run code_graph op=index root=${payload.cwd || process.cwd()} now; Grep/Glob/Read are ` +
       "allowed until it finishes, then code_graph op=query comes first."
     );
   }
@@ -579,12 +582,18 @@ function onPreToolUse(payload) {
       hookEventName: "PreToolUse",
       permissionDecision: "deny",
       permissionDecisionReason:
-        "Call code_graph op=query first (op=index if it reports not indexed). Grep/Glob unlock " +
+        "Call code_graph op=query first (op=index if it reports not indexed). Grep/Glob/Read unlock " +
         "for the rest of this session after a code_graph op=query; then use them for literal " +
         "strings, config values and non-code files.",
     },
   };
 }
+
+const PLAN_FILE = /[\\/]docs[\\/][^\\/]*plan[^\\/]*\.md$/i;
+const PLAN_RULE =
+  "PLAN: mark status in place on every numbered step line: **Done** (commit), **Open.**, **Dropped.** " +
+  "No separate table or section. Never guess or override the user: follow the plan and the user's words " +
+  "exactly; when unclear, ask one question first. Then update the plan's memory copy.";
 
 function codeGraphUsedPath(payload) {
   return statePath(`codegraph-used-${safeName(payload.session_id || "default")}`);
@@ -711,6 +720,7 @@ function onPostToolUse(payload) {
       `  - System Patterns.md: only if the commit establishes a rule future code must follow, ` +
       `written as SYMPTOM -> CAUSE -> FIX.\n` +
       `  - Active Context.md: drop what is now committed and refresh the next steps.\n` +
+      `  - Plan file: if this commit finishes a step in docs/plan-*.md, mark that step **Done** (${sha}) on its own line.\n` +
       `A single Progress.md entry is the normal case.\n\nCommit stat:\n${files}\n`
     :
     `MANDATORY, NOT ADVISORY: commit ${sha} "${subject}" just landed on '${branch}' in project ` +
@@ -723,6 +733,7 @@ function onPostToolUse(payload) {
     `  - memory_type "systemPatterns": only if the commit establishes a rule future code must ` +
     `follow, written as SYMPTOM -> CAUSE -> FIX.\n` +
     `  - memory_context with active_context: drop what is now committed and refresh next steps.\n` +
+    `  - Plan file: if this commit finishes a step in docs/plan-*.md, mark that step **Done** (${sha}) on its own line.\n` +
     `A single progress entry is the normal case.\n\nCommit stat:\n${files}\n`;
 
   if (unpushed) context += `\nUnpushed commits on this branch:\n${unpushed}\n`;

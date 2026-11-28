@@ -223,7 +223,8 @@ Code index graph, stored in its own `code_graph_<project_name>` collection, sepa
 Plugin hooks built on it:
 - `SessionStart` loads the context and reports the code-graph status.
 - `UserPromptSubmit` injects the top matching memories and code nodes.
-- `PreToolUse` on `Grep|Glob` nudges once per session towards `code_graph`.
+- `PreToolUse` on `Grep|Glob|Read` nudges once per session towards `code_graph`.
+- `PreToolUse` on `Edit|Write|MultiEdit` of a `docs/*plan*.md` file adds the plan status rule (every step line marked Done, Open or Dropped).
 - `PostToolUse` on edits reindexes asynchronously.
 
 The hooks only act on the graph after a first `op=index`.
