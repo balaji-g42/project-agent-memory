@@ -64,6 +64,45 @@ describe('PostToolUse tool-name matching', () => {
     });
 });
 
+describe('CLI as the default memory access', () => {
+    const cli = (args: string) => `node "${path.resolve('dist', 'cli.js')}" call ${args}`;
+
+    it.each(['Bash', 'PowerShell'])('a %s memory_create call clears the pending-commit sentinel', (tool) => {
+        fs.writeFileSync(state('pending-commit-s20.json'), JSON.stringify({ sha: 'abc1234', project: projectName, blocks: 0 }));
+        run({ hook_event_name: 'PostToolUse', session_id: 's20', cwd: project, tool_name: tool, tool_input: { command: cli(`memory_create '{"project_name":"p"}'`) } });
+        expect(exists('pending-commit-s20.json')).toBe(false);
+    });
+
+    it('a memory_read call leaves the sentinel in place', () => {
+        fs.writeFileSync(state('pending-commit-s21.json'), JSON.stringify({ sha: 'abc1234', project: projectName, blocks: 0 }));
+        run({ hook_event_name: 'PostToolUse', session_id: 's21', cwd: project, tool_name: 'Bash', tool_input: { command: cli(`memory_read '{"project_name":"p"}'`) } });
+        expect(exists('pending-commit-s21.json')).toBe(true);
+    });
+
+    it('a code_graph query through the CLI unlocks Grep', () => {
+        run({ hook_event_name: 'PostToolUse', session_id: 's22', cwd: project, tool_name: 'Bash', tool_input: { command: cli(`code_graph '{"project_name":"p","op":"query","query":"x"}'`) } });
+        expect(exists('codegraph-used-s22')).toBe(true);
+    });
+
+    it('a failed CLI write on a missing bank releases the block', () => {
+        fs.writeFileSync(state('pending-commit-s23.json'), JSON.stringify({ sha: 'abc1234', project: projectName, blocks: 0 }));
+        run({ hook_event_name: 'PostToolUseFailure', session_id: 's23', cwd: project, tool_name: 'Bash', tool_input: { command: cli(`memory_create '{}'`) }, error: 'Memory bank for project p does not exist' });
+        expect(exists('pending-commit-s23.json')).toBe(false);
+    });
+
+    it('SessionStart tells the agent to use the CLI command', () => {
+        const out = run({ hook_event_name: 'SessionStart', session_id: 's24', cwd: project }, { CLAUDE_PLUGIN_ROOT: path.resolve('.') });
+        expect(out).toContain('use it by default');
+        expect(out).toContain('call <tool>');
+        expect(out).not.toContain('ToolSearch');
+    });
+
+    it('the PostToolUseFailure matcher covers Bash and PowerShell', () => {
+        const matcher = JSON.parse(fs.readFileSync(HOOKS_JSON, 'utf8')).hooks.PostToolUseFailure[0].matcher as string;
+        for (const tool of ['Bash', 'PowerShell']) expect(new RegExp(`^(?:${matcher})$`).test(tool)).toBe(true);
+    });
+});
+
 describe('PostToolUseFailure', () => {
     const fail = (error: string) => {
         fs.writeFileSync(state('pending-commit-s10.json'), JSON.stringify({ sha: 'abc1234', project: projectName, blocks: 0 }));

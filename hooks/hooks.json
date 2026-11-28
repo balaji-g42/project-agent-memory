@@ -59,7 +59,7 @@
     ],
     "PostToolUseFailure": [
       {
-        "matcher": "mcp__(plugin_pam_mem|mem)__memory_(create|update)",
+        "matcher": "Bash|PowerShell|mcp__(plugin_pam_mem|mem)__memory_(create|update)",
         "hooks": [
           {
             "type": "command",

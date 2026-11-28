@@ -357,7 +357,9 @@ async function main() {
     }
 }
 
-main().catch((error) => {
+export { server };
+
+if (!process.env.PAM_CLI_CALL) main().catch((error) => {
     const err = error as Error;
     console.error("Fatal error in main():", err.stack || err);
     process.exit(1);

@@ -63,11 +63,29 @@ async function readStdin(): Promise<string> {
     return data;
 }
 
+async function call(tool: string, json: string): Promise<string> {
+    process.env.PAM_CLI_CALL = "1";
+    const { server } = await import("./index.js");
+    const { Client } = await import("@modelcontextprotocol/sdk/client/index.js");
+    const { InMemoryTransport } = await import("@modelcontextprotocol/sdk/inMemory.js");
+    const [clientSide, serverSide] = InMemoryTransport.createLinkedPair();
+    await server.connect(serverSide);
+    const client = new Client({ name: "project-agent-memory-cli", version: "1.0.0" });
+    await client.connect(clientSide);
+    const result: any = await client.callTool({ name: tool, arguments: JSON.parse(json) });
+    await client.close();
+    const out = (result.content ?? []).map((c: any) => c.text ?? "").join("\n");
+    if (result.isError) throw new Error(out);
+    try { return JSON.stringify(JSON.parse(out)); } catch { return out; }
+}
+
 async function main() {
     const [command, projectName, arg] = process.argv.slice(2);
-    if (!projectName) throw new Error("Usage: project-agent-memory-cli <recall|context|index|stats> <project_name> [root]\n       project-agent-memory-cli migrate <project_name|--all> [--dry-run] [--resume]\n       project-agent-memory-cli upgrade --all [--dry-run] [--private a,b]");
+    if (!projectName) throw new Error("Usage: project-agent-memory-cli <recall|context|index|stats> <project_name> [root]\n       project-agent-memory-cli call <tool_name> ['<json arguments>' | stdin]\n       project-agent-memory-cli migrate <project_name|--all> [--dry-run] [--resume]\n       project-agent-memory-cli upgrade --all [--dry-run] [--private a,b]");
 
-    if (command === "recall") {
+    if (command === "call") {
+        process.stdout.write(await call(projectName, arg ?? await readStdin()));
+    } else if (command === "recall") {
         const prompt = await readStdin();
         const deadline = new Promise<never>((_, reject) =>
             setTimeout(() => reject(new Error(`timeout ${RECALL_DEADLINE_MS / 1000} s`)), RECALL_DEADLINE_MS).unref()

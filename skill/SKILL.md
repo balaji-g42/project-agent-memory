@@ -166,6 +166,21 @@ Every project's memory is public to other agents unless marked private. Use it t
 - Secrets: never store secrets, tokens, passwords or keys in memory; keep them in a vault. Mark anything sensitive `private`. If you find a secret already stored, mark that entry `private` and tell the user. A scan auto-marks obvious secrets private, but it is only a backstop and misses some.
 - Your own agent always sees everything in its own project, private or not.
 
+## Command line (agents with a shell)
+
+Every tool above also runs from the shell, with the same arguments and rules, and prints compact one-line JSON. Use it when the MCP tools are not loaded, or to keep tool schemas out of context:
+
+```sh
+project-agent-memory-cli call memory_read '{"project_name":"my-app","queries":[{"query_text":"auth decision"}]}'
+echo '{"project_name":"my-app","items":[{"memory_type":"progress","content":"..."}]}' | project-agent-memory-cli call memory_create
+```
+
+- Pass the JSON arguments as one argument, or on stdin (safer for long content and Windows quoting).
+- Tool names: `memory_create`, `memory_read`, `memory_update`, `memory_delete`, `memory_context`, `memory_graph`, `memory_admin`, `code_graph`.
+- A tool error exits 1 with the message on stderr.
+- Not on PATH (plugin install): run `node <path>` with `path` from `~/.claude/state/pam-cli.json`, which the MCP server writes at start.
+- The CLI reads the same environment and config as the MCP server. Neither is a security boundary; access control belongs to the PAM server.
+
 ## Configuration
 
 Embeddings run in-process on ONNX by default - no external embedding service needed. See `MCP-CONFIG.md` for the environment variables, including `MEMORY_BACKEND` (`qdrant` default, or `postgres` - which talks to Postgres through pREST, needing `PREST_URL`/`PREST_JWT_KEY`), `VECTOR_DIM` (default 768), `EMBEDDING_PROVIDER`, and how to point the OpenAI-compatible provider at Ollama, LM Studio or vLLM.
