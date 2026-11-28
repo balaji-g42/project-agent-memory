@@ -64,6 +64,22 @@ describe('PostToolUse tool-name matching', () => {
     });
 });
 
+describe('PostToolUseFailure', () => {
+    const fail = (error: string) => {
+        fs.writeFileSync(state('pending-commit-s10.json'), JSON.stringify({ sha: 'abc1234', project: projectName, blocks: 0 }));
+        run({ hook_event_name: 'PostToolUseFailure', session_id: 's10', cwd: project, tool_name: 'mcp__plugin_pam_mem__memory_create', tool_input: {}, error });
+        return exists('pending-commit-s10.json');
+    };
+
+    it('releases the commit-log block when the memory bank does not exist', () => {
+        expect(fail(`Memory bank for project '${projectName}' does not exist`)).toBe(false);
+    });
+
+    it('keeps the block on other errors', () => {
+        expect(fail('connect ECONNREFUSED 127.0.0.1:3000')).toBe(true);
+    });
+});
+
 describe('PreToolUse Grep/Glob gate', () => {
     const indexed = () => fs.writeFileSync(state(`codegraph-${projectName}.json`), JSON.stringify({ indexed: true, nodes: 1 }));
     const grep = () => run({ hook_event_name: 'PreToolUse', session_id: 's4', cwd: project, tool_name: 'Grep', tool_input: { pattern: 'x' } });
@@ -122,6 +138,16 @@ describe('SessionStart update notice', () => {
     it('announces again when a still newer version appears', () => {
         cache('99.0.1', { notified: '99.0.0' });
         expect(start()).toContain('99.0.1');
+    });
+
+    it('repeats the notice after 24 hours while still outdated', () => {
+        cache('99.0.0', { notified: '99.0.0', notifiedAt: Date.now() - 25 * 60 * 60 * 1000 });
+        expect(start()).toContain('99.0.0');
+    });
+
+    it('shows again to caches from before the 24 hour repeat', () => {
+        cache('99.0.0', { notified: '99.0.0' });
+        expect(start()).toContain('99.0.0');
     });
 
     it('stays silent when the installed version is current', () => {

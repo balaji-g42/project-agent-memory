@@ -428,12 +428,13 @@ function newerVersion(latest, installed) {
 
 const FETCH_LATEST = `
 const fs = require("fs");
-const [file, previous] = process.argv.slice(1);
+const [file] = process.argv.slice(1);
 fetch("https://registry.npmjs.org/project-agent-memory/latest", { signal: AbortSignal.timeout(8000) })
   .then((res) => res.json())
   .then((pkg) => {
     if (!/^\\d+\\.\\d+\\.\\d+$/.test(pkg.version)) return;
-    const old = JSON.parse(previous);
+    let old = {};
+    try { old = JSON.parse(fs.readFileSync(file, "utf8")); } catch {}
     fs.writeFileSync(file, JSON.stringify({ ...old, latest: pkg.version, checkedAt: Date.now() }), "utf8");
   })
   .catch(() => {});
@@ -454,14 +455,15 @@ function updateNotice() {
       fs.mkdirSync(STATE_DIR, { recursive: true });
       cache = { ...cache, checkedAt: Date.now() };
       fs.writeFileSync(file, JSON.stringify(cache), "utf8");
-      spawn(process.execPath, ["-e", FETCH_LATEST, file, JSON.stringify(cache)], {
+      spawn(process.execPath, ["-e", FETCH_LATEST, file], {
         detached: true,
         stdio: "ignore",
         windowsHide: true,
       }).unref();
     }
-    if (!cache.latest || !newerVersion(cache.latest, installed) || cache.notified === cache.latest) return "";
-    fs.writeFileSync(file, JSON.stringify({ ...cache, notified: cache.latest }), "utf8");
+    if (!cache.latest || !newerVersion(cache.latest, installed)) return "";
+    if (cache.notified === cache.latest && Date.now() - (cache.notifiedAt || 0) < UPDATE_CHECK_TTL_MS) return "";
+    fs.writeFileSync(file, JSON.stringify({ ...cache, notified: cache.latest, notifiedAt: Date.now() }), "utf8");
   } catch {
     return "";
   }
