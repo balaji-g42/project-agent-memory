@@ -116,7 +116,20 @@ PREST_REGISTER_ADMIN=admin
 PREST_DATABASE=memory
 ```
 
-The `vector` extension, both tables (`memory_collections`, `memory_points`) and the registered pREST queries the server calls are created automatically on first connect - no manual migration step. `PREST_JWT_KEY` must match the key pREST's own config was started with (used to sign the admin bearer token for registered-query calls). See [`instructions/migration_plan.md/plan.md`](instructions/migration_plan.md/plan.md) §4 for the schema and design notes. If you have existing data in Qdrant, move it with [Migrating Qdrant data into Postgres](#migrating-qdrant-data-into-postgres) below.
+The tables (`memory_collections`, `memory_points`, `pam_users`, `pam_roles`, `pam_tokens`) and the registered pREST queries are created by `pam-server migrate`. PAM-server runs it on every start and `setup` runs it for a local store. Clients never register queries at runtime. `PREST_JWT_KEY` must match the key pREST's own config was started with (used to sign the admin bearer token for registered-query calls). See [`instructions/migration_plan.md/plan.md`](instructions/migration_plan.md/plan.md) §4 for the schema and design notes. If you have existing data in Qdrant, move it with [Migrating Qdrant data into Postgres](#migrating-qdrant-data-into-postgres) below.
+
+### PAM-server (shared hive)
+
+For a team, run PAM-server in front of pREST (the `pam-server` service in the same compose file). Only PAM-server holds `PREST_JWT_KEY`. Each user gets a token, and PAM-server checks their project role on every call.
+
+- Issue a token: `docker compose exec pam-server node dist/server/index.js user add alice --projects my-app:rw,docs:r`. Roles are `r`, `rw` and `admin`; `*` means every project.
+- Revoke it: `docker compose exec pam-server node dist/server/index.js token revoke <jti>`.
+- Client: `npx project-agent-memory setup --target pam-server --pam-server-url https://pam.example.com --pam-token <token>`. mem then forwards every call to PAM-server and holds no pREST key.
+- `code_graph` is open to every verified user on any project.
+- pREST lets only two users in: `admin` (migrate and the user, role and token tables) and `pam-server-app` (memory queries only). Table endpoints are closed.
+- Postgres: pREST logs in as the non-superuser `memory`. Init triggers block DROP, ALTER TABLE and TRUNCATE. The init script runs only on a new data directory. On an existing store, `memory` is still the superuser: create a new superuser, run `ALTER ROLE memory NOSUPERUSER`, then run the functions and event triggers from `stack/pgvector/init/01-guard.sh` once as the new superuser.
+
+Rotate `PREST_JWT_KEY` once every client uses PAM-server: write a new key to `secrets/prest_jwt_key.txt` (`openssl rand -hex 32`), then `docker compose up -d --force-recreate prest pam-server`. User tokens are signed with `PAM_SERVER_KEY` and stay valid.
 
 ### 2. Configuration
 

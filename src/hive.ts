@@ -1,6 +1,6 @@
 import { client } from "./init.js";
 import config from "./config.js";
-import { USER_ID, chainHash } from "./identity.js";
+import { canRead, currentUser, chainHash } from "./identity.js";
 import {
     BANK_PREFIX,
     SCHEMA_VERSION,
@@ -43,6 +43,13 @@ export async function looksSecret(text: string): Promise<boolean> {
     });
     const module = await scanner;
     return module ? (await module.scanString(text, "memory.txt", { redact: true })).length > 0 : false;
+}
+
+export async function assertNoSecret(...values: unknown[]): Promise<void> {
+    for (const value of values) {
+        const text = typeof value === "string" ? value : JSON.stringify(value ?? "");
+        if (await looksSecret(text)) throw new Error("Content looks like a secret; not stored. Keep secrets in a vault, not memory.");
+    }
 }
 
 export function visibilityFromFlag(isPrivate?: boolean): Visibility | undefined {
@@ -145,6 +152,7 @@ export function snapshotOf(payload: Record<string, any>) {
 }
 
 export async function archiveSuperseded(project: string, memoryId: string | number, vector: number[], payload: Record<string, any>): Promise<void> {
+    if (config.MEMORY_BACKEND === "postgres") return;
     const name = await ensureArchive(project);
     const { previous: _drop, ...rest } = payload;
     await client.upsert(name, {
@@ -164,7 +172,7 @@ export async function archiveDeleted(project: string, deletedBy: string, memoryI
         points: [{
             id: memoryId,
             vector,
-            payload: { ...payload, kind: "deleted", of: String(memoryId), deleted_by: deletedBy, deleted_by_session: SESSION_ID, deleted_by_user: USER_ID, archived_at: new Date().toISOString() }
+            payload: { ...payload, kind: "deleted", of: String(memoryId), deleted_by: deletedBy, deleted_by_session: SESSION_ID, deleted_by_user: currentUser(), archived_at: new Date().toISOString() }
         }]
     });
 }
@@ -180,7 +188,7 @@ export async function listProjects(exclude: string): Promise<Array<Record<string
         .map((c: { name: string }) => c.name)
         .filter((name: string) => name.startsWith(BANK_PREFIX))
         .map((name: string) => name.slice(BANK_PREFIX.length))
-        .filter((project: string) => project !== exclude);
+        .filter((project: string) => project !== exclude && canRead(project));
 
     const rows = await Promise.all(projects.map(async (project: string): Promise<Record<string, any> | null> => {
         const visibility = await projectVisibility(project).catch(() => null);
@@ -287,7 +295,7 @@ export async function restoreFromArchive(project: string, ids: string[]): Promis
 }
 
 export async function purgeArchive(project: string, ids: string[]): Promise<number> {
-    if (!config.PAM_ADMIN_USER || USER_ID !== config.PAM_ADMIN_USER) throw new Error("Only the admin can purge archived entries.");
+    if (!config.PAM_ADMIN_USER || currentUser() !== config.PAM_ADMIN_USER) throw new Error("Only the admin can purge archived entries.");
     if (!(await archiveExists(project))) return 0;
     const archive = archiveName(project);
     let purged = 0;

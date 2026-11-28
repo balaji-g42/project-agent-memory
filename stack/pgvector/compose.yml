@@ -4,12 +4,23 @@ services:
   postgres:
     image: pgvector/pgvector:0.8.7-pg17
     restart: unless-stopped
+    command:
+      - postgres
+      - -c
+      - autovacuum_naptime=30s
+      - -c
+      - autovacuum_vacuum_scale_factor=0.05
+      - -c
+      - autovacuum_vacuum_insert_scale_factor=0.05
+      - -c
+      - autovacuum_analyze_scale_factor=0.02
     environment:
       - POSTGRES_DB=memory
-      - POSTGRES_USER=memory
+      - POSTGRES_USER=postgres
       - POSTGRES_PASSWORD_FILE=/run/secrets/postgres_password
     volumes:
       - ./postgres_data:/var/lib/postgresql/data
+      - ./init:/docker-entrypoint-initdb.d:ro
     secrets:
       - postgres_password
     healthcheck:
@@ -46,6 +57,9 @@ services:
       - PREST_QUERIES_REGISTER_ENABLED=true
       - PREST_QUERIES_REGISTER_ADMINS=admin
       - PREST_QUERIES_LOCATION=/app/queries
+      - PREST_ACCESS_RESTRICT=true
+      - PREST_QUERIES_RESTRICT=true
+      - 'PREST_CONFIG_JSON={"queries":{"users":[{"name":"admin","scripts":[{"location":"auth","name":"*","permissions":["read","write"]}]},{"name":"pam-server-app","scripts":[{"location":"memory","name":"*","permissions":["read","write"]}]}]}}'
       - PREST_DEBUG=false
     ports:
       - "127.0.0.1:3000:3000"
@@ -62,8 +76,41 @@ services:
     mem_reservation: 256m
     pids_limit: 100
 
+  pam-server:
+    image: ghcr.io/balaji-g42/project-agent-memory:latest
+    restart: unless-stopped
+    entrypoint: ["/bin/sh", "-c"]
+    command:
+      - >
+        export PREST_JWT_KEY="$$(cat /run/secrets/prest_jwt_key)";
+        export PAM_SERVER_KEY="$$(cat /run/secrets/pam_server_key)";
+        exec node dist/server/index.js
+    environment:
+      - MEMORY_BACKEND=postgres
+      - PREST_URL=http://prest:3000
+      - PREST_DATABASE=memory
+      - PORT=8000
+      - VECTOR_DIM=768
+      - EMBEDDING_PROVIDER=onnx
+      - PAM_ADMIN_USER=${PAM_ADMIN_USER:-}
+    ports:
+      - "127.0.0.1:8000:8000"
+    volumes:
+      - ./pam_models:/models
+    secrets:
+      - prest_jwt_key
+      - pam_server_key
+    depends_on:
+      - prest
+    cpus: "1.0"
+    mem_limit: 1g
+    mem_reservation: 512m
+    pids_limit: 100
+
 secrets:
   postgres_password:
     file: ./secrets/postgres_password.txt
   prest_jwt_key:
     file: ./secrets/prest_jwt_key.txt
+  pam_server_key:
+    file: ./secrets/pam_server_key.txt

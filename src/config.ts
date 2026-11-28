@@ -71,6 +71,9 @@ const config: Config = {
     PREST_URL: setting("PREST_URL") || null,
     PREST_JWT_KEY: setting("PREST_JWT_KEY") || null,
     PREST_REGISTER_ADMIN: setting("PREST_REGISTER_ADMIN") || "admin",
+    PREST_APP_USER: setting("PREST_APP_USER") || "pam-server-app",
+    PAM_SERVER_URL: setting("PAM_SERVER_URL") || null,
+    PAM_TOKEN: setting("PAM_TOKEN") || null,
     PAM_ADMIN_USER: setting("PAM_ADMIN_USER") || null,
     PREST_DATABASE: setting("PREST_DATABASE") || "memory",
     // Performance optimization settings

@@ -54,7 +54,7 @@ describe('Hive memory: cross-project access', () => {
         await client.close();
     });
 
-    it('stamps version on create and flags secrets as private', async () => {
+    it('stamps version on create and refuses secrets', async () => {
         const created = await call('memory_create', {
             project_name: A,
             items: [
@@ -64,11 +64,18 @@ describe('Hive memory: cross-project access', () => {
             ]
         });
         expect(created).toHaveLength(3);
-        expect(created[2].private).toBe(true);
+        expect(created[2].error).toMatch(/looks like a secret; not stored/);
         const read = await call('memory_read', { project_name: A, queries: [{ memory_type: 'systemPatterns', limit: 20 }] });
         const e1 = read.find((r: any) => r.content.includes('pnpm'));
         expect(e1.version).toBe(1);
         state.e1 = e1.id;
+    });
+
+    it('refuses secrets in updates, metadata, context and links', async () => {
+        expect(await fails('memory_update', { project_name: A, items: [{ id: 'hive-e1', content: 'database password: Sup3rS3cretValue99' }] })).toMatch(/not stored/);
+        expect(await fails('memory_update', { project_name: A, items: [{ id: 'hive-e1', metadata: { note: 'api_key=Sup3rS3cretValue99' } }] })).toMatch(/not stored/);
+        expect(await fails('memory_context', { project_name: A, active_context: { token: 'ghp_' + 'a'.repeat(36) } })).toMatch(/not stored/);
+        expect(await fails('memory_graph', { project_name: A, op: 'link', edges: [{ from_id: 'hive-e1', to_id: 'hive-e2', relation: 'x', description: 'password: Sup3rS3cretValue99' }] })).toMatch(/not stored/);
     });
 
     it('list_projects shows other public projects only', async () => {
@@ -185,7 +192,7 @@ describe('Hive memory: cross-project access', () => {
     });
 
     it('own-project delete is permanent', async () => {
-        const del = await call('memory_delete', { project_name: A, ids: ['hive-e3'] });
+        const del = await call('memory_delete', { project_name: A, ids: ['hive-e2'] });
         expect(del).toEqual({ deleted: 1 });
         expect((await call('memory_admin', { project_name: A, op: 'list_archive' })).map((r: any) => r.id)).toEqual([state.e1]);
     });

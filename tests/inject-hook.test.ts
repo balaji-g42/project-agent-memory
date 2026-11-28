@@ -155,6 +155,35 @@ describe('PreToolUse Grep/Glob/Read gate', () => {
     });
 });
 
+describe('PreToolUse backstop', () => {
+    const pre = (tool_name: string, tool_input: Record<string, any>) => run({ hook_event_name: 'PreToolUse', session_id: 's5', cwd: project, tool_name, tool_input });
+    const decision = (out: string) => (out ? JSON.parse(out).hookSpecificOutput?.permissionDecision : undefined);
+
+    it.each([
+        ['Read', { file_path: '/stack/pgvector/secrets/prest_jwt_key.txt' }],
+        ['Read', { file_path: 'D:\\repo\\.env' }],
+        ['Bash', { command: 'cat ~/docker-compose/pam-pgtest/secrets/prest_jwt_key.txt' }],
+        ['Bash', { command: 'type alice.token' }],
+        ['mcp__plugin_pam_mem__memory_admin', { op: 'purge', project_name: 'p' }],
+        ['mcp__mem__memory_admin', { op: 'delete_collection', project_name: 'p' }]
+    ])('denies %s %j', (tool, input) => {
+        expect(decision(pre(tool, input))).toBe('deny');
+    });
+
+    it.each([
+        ['Bash', { command: 'npm run build' }],
+        ['Bash', { command: 'ls src/server' }],
+        ['mcp__plugin_pam_mem__memory_admin', { op: 'list_projects', project_name: 'p' }]
+    ])('allows %s %j', (tool, input) => {
+        expect(pre(tool, input)).toBe('');
+    });
+
+    it('PreToolUse matcher covers Bash and memory_admin', () => {
+        const matcher = JSON.parse(fs.readFileSync(HOOKS_JSON, 'utf8')).hooks.PreToolUse[0].matcher as string;
+        for (const tool of ['Bash', 'Read', 'mcp__plugin_pam_mem__memory_admin']) expect(new RegExp(`^(?:${matcher})$`).test(tool)).toBe(true);
+    });
+});
+
 describe('hooks.json matcher', () => {
     const matcher = JSON.parse(fs.readFileSync(HOOKS_JSON, 'utf8')).hooks.PostToolUse
         .map((g: any) => g.matcher as string)

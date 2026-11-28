@@ -33,13 +33,14 @@ import {
     importMemoryFromMarkdown
 } from "./mcp_tools/memoryBankTools.js";
 import { summarizeText } from "./mcp_tools/summarizer.js";
-import { indexCodeGraph, queryCodeGraph, codeGraphStats } from "./mcp_tools/codeGraph.js";
+import { indexCodeGraph, checkNodes, storeCodeGraph, queryCodeGraph, codeGraphStats } from "./mcp_tools/codeGraph.js";
+import { CallToolRequestSchema } from "@modelcontextprotocol/sdk/types.js";
+import { forward, isRemote } from "./remote.js";
 import { initMemoryBank } from "./init.js";
 import {
     historyOf,
     listArchive,
     listProjects,
-    looksSecret,
     purgeArchive,
     verifyChain,
     restoreFromArchive,
@@ -114,19 +115,17 @@ server.registerTool('memory_create', {
 }, async (params) => {
     const results = await settleAll(params.items, async item => ({
         item,
-        ...await createMemory(params.project_name, params.target_project, item.memory_type, item.content, item.id ?? null, item.metadata ?? {}, item.private),
-        secret: await looksSecret(item.content)
+        ...await createMemory(params.project_name, params.target_project, item.memory_type, item.content, item.id ?? null, item.metadata ?? {}, item.private)
     }));
     return text(results.map(result => {
         if ("error" in result) return result;
-        const { item, ids, similar, secret } = result;
+        const { item, ids, similar } = result;
         return {
             id: ids[0],
             ...(similar ? { similar_to: similar.id, similarity: Number(similar.score.toFixed(3)), duplicate_note: "Near-duplicate of an existing entry; consider memory_update on it and memory_delete on this one." } : {}),
             type: item.memory_type,
             ...(ids.length > 1 ? { chunk_ids: ids } : {}),
-            ...(params.target_project && params.target_project !== params.project_name ? { project: params.target_project } : {}),
-            ...(secret ? { private: true, note: "Looks like a secret; marked private. Store secrets in a vault, not memory." } : {})
+            ...(params.target_project && params.target_project !== params.project_name ? { project: params.target_project } : {})
         };
     }));
 });
@@ -325,9 +324,13 @@ server.registerTool('code_graph', {
         depth: z.number().int().min(0).max(3).default(1).describe("op=query: edge hops to walk from the matches"),
         limit: z.number().int().min(1).max(20).default(5).describe("op=query: number of seed matches"),
         relation: z.string().optional().describe("op=query: only walk edges of this relation, e.g. calls, imports"),
-        root: z.string().optional().describe("op=index: absolute repo path (required)")
+        root: z.string().optional().describe("op=index: absolute repo path (required)"),
+        nodes: z.array(z.any()).optional().describe("Internal: parsed nodes that mem uploads to PAM-server for op=index")
     })
 }, async (params) => {
+    if (params.op === "index" && params.nodes) {
+        return text(await storeCodeGraph(params.project_name, checkNodes(params.nodes)));
+    }
     if (params.op === "index") {
         if (!params.root) throw new Error("op=index requires root (absolute repo path)");
         return text(await indexCodeGraph(params.project_name, params.root));
@@ -338,6 +341,17 @@ server.registerTool('code_graph', {
     if (!params.query) throw new Error("op=query requires query");
     return text(await queryCodeGraph(params.project_name, params.query, params.depth, params.limit, params.relation ?? null));
 });
+
+if (isRemote()) {
+    server.server.setRequestHandler(CallToolRequestSchema, async (request) => {
+        try {
+            const { text: out, isError } = await forward(request.params.name, request.params.arguments ?? {});
+            return { content: [{ type: "text" as const, text: out }], isError };
+        } catch (error) {
+            return { content: [{ type: "text" as const, text: (error as Error).message }], isError: true };
+        }
+    });
+}
 
 async function main() {
     const transport = new StdioServerTransport();
@@ -350,7 +364,7 @@ async function main() {
             mkdirSync(stateDir, { recursive: true });
             writeFileSync(join(stateDir, "pam-cli.json"), JSON.stringify({ version: packageJson.version, path: join(__dirname, "cli.js") }));
         } catch {}
-        upgradeProjects().catch(err => console.error("Hive upgrade skipped:", err instanceof Error ? err.message : err));
+        if (!isRemote()) upgradeProjects().catch(err => console.error("Hive upgrade skipped:", err instanceof Error ? err.message : err));
     } catch (error) {
         const err = error as Error;
         console.error("Error connecting server:", err.stack || err);

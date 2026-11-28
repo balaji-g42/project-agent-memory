@@ -1,28 +1,104 @@
-name: Publish to npm
+name: Test and release
 
 on:
-  release:
-    types: [published]
+  pull_request:
+    types: [opened, synchronize, reopened, closed]
+    branches: [master]
 
 jobs:
-  publish:
-    if: ${{ !startsWith(github.event.release.tag_name, 'grammars-') }}
+  test:
+    if: github.event.action != 'closed' || github.event.pull_request.merged
     runs-on: ubuntu-latest
     permissions:
       contents: read
-      id-token: write
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.merged && github.event.pull_request.merge_commit_sha || '' }}
 
       - uses: actions/setup-node@v4
         with:
           node-version: 24
-          registry-url: https://registry.npmjs.org
 
       - run: npm ci
-      - run: npm test
       - run: npm run build
 
-      - run: npm publish --provenance --access public
+      - name: Start Postgres and pREST
+        working-directory: stack/pgvector
+        run: |
+          mkdir -p secrets
+          for f in postgres_password prest_jwt_key pam_server_key; do openssl rand -hex 32 > secrets/$f.txt; done
+          key=$(cat secrets/prest_jwt_key.txt)
+          echo "::add-mask::$key"
+          echo "PREST_JWT_KEY=$key" >> "$GITHUB_ENV"
+          docker compose up -d --wait postgres prest
+          for i in $(seq 1 30); do curl -s -o /dev/null http://127.0.0.1:3000/ && break; sleep 2; done
+
+      - run: node dist/server/index.js migrate
+        env:
+          MEMORY_BACKEND: postgres
+          PREST_URL: http://127.0.0.1:3000
+          PREST_DATABASE: memory
+
+      - run: npm test -- --roots '<rootDir>/tests'
+        env:
+          MEMORY_BACKEND: postgres
+          PREST_URL: http://127.0.0.1:3000
+          PREST_DATABASE: memory
+
+  release:
+    needs: test
+    if: github.event.action == 'closed' && github.event.pull_request.merged
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      id-token: write
+      packages: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.merge_commit_sha }}
+
+      - id: version
+        run: |
+          v=$(node -p "require('./package.json').version")
+          echo "version=$v" >> "$GITHUB_OUTPUT"
+          if git ls-remote --exit-code --tags origin "refs/tags/v$v" > /dev/null; then echo "skip=true" >> "$GITHUB_OUTPUT"; fi
+
+      - uses: actions/setup-node@v4
+        if: steps.version.outputs.skip != 'true'
+        with:
+          node-version: 24
+          registry-url: https://registry.npmjs.org
+
+      - if: steps.version.outputs.skip != 'true'
+        run: npm ci && npm run build
+
+      - if: steps.version.outputs.skip != 'true'
+        run: npm publish --provenance --access public
         env:
           NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
+
+      - if: steps.version.outputs.skip != 'true'
+        run: gh release create "v${{ steps.version.outputs.version }}" --target "${{ github.event.pull_request.merge_commit_sha }}" --title "v${{ steps.version.outputs.version }}" --generate-notes
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+      - uses: docker/login-action@v4
+        if: steps.version.outputs.skip != 'true'
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - uses: docker/setup-buildx-action@v4
+        if: steps.version.outputs.skip != 'true'
+
+      - uses: docker/build-push-action@v7
+        if: steps.version.outputs.skip != 'true'
+        with:
+          context: .
+          push: true
+          tags: |
+            ghcr.io/${{ github.repository }}:v${{ steps.version.outputs.version }}
+            ghcr.io/${{ github.repository }}:latest

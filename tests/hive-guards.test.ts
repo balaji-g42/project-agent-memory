@@ -5,6 +5,7 @@ import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { looksSecret, isVisibleToForeign, foreignFilter } from '../src/hive.js';
 import { client as store } from '../src/init.js';
+import config from '../src/config.js';
 
 const A = 'pam-test-guards-a';
 const B = 'pam-test-guards-b';
@@ -95,7 +96,13 @@ describe('hash chain verify and restore', () => {
         expect((await call('memory_admin', { project_name: A, op: 'verify', ids: [created.id] }))[0].ok).toBe(true);
 
         const [point] = await store.retrieve(`memory_bank_${A}`, { ids: [created.id], with_payload: true, with_vector: true });
-        await store.upsert(`memory_bank_${A}`, { wait: true, points: [{ id: created.id, vector: point.vector as number[], payload: { ...point.payload, metadata: { status: 'forged' } } }] });
+        const forge = store.upsert(`memory_bank_${A}`, { wait: true, points: [{ id: created.id, vector: point.vector as number[], payload: { ...point.payload, metadata: { status: 'forged' } } }] });
+        if (config.MEMORY_BACKEND === 'postgres') {
+            await expect(forge).rejects.toThrow();
+            expect((await call('memory_admin', { project_name: A, op: 'verify', ids: [created.id] }))[0].ok).toBe(true);
+            return;
+        }
+        await forge;
 
         const [report] = await call('memory_admin', { project_name: A, op: 'verify', ids: [created.id] });
         expect(report.ok).toBe(false);

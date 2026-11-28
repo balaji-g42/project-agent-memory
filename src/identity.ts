@@ -1,3 +1,4 @@
+import { AsyncLocalStorage } from "node:async_hooks";
 import { createHash } from "node:crypto";
 import { execFileSync } from "node:child_process";
 import { readFileSync } from "node:fs";
@@ -24,6 +25,17 @@ function gitEmail(): string | undefined {
 }
 
 export const USER_ID: string = claudeLoginEmail() || gitEmail() || userInfo().username;
+
+export const userContext = new AsyncLocalStorage<string>();
+export const readableContext = new AsyncLocalStorage<(project: string) => boolean>();
+
+export function canRead(project: string): boolean {
+    return readableContext.getStore()?.(project) ?? true;
+}
+
+export function currentUser(): string {
+    return userContext.getStore() ?? USER_ID;
+}
 
 export const HASH_VERSION = 2;
 

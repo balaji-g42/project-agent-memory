@@ -27,8 +27,10 @@ const PLUGIN_ID = "pam@balaji-g42";
 const MARKETPLACE = "balaji-g42/project-agent-memory";
 const CHECK_PROJECT = "__pam_setup_check";
 const BOOL_FLAGS = ["yes", "replace-memory", "modify"];
-const VALUE_FLAGS = ["target", "prest-url", "prest-jwt-key", "prest-database", "prest-admin"];
+const VALUE_FLAGS = ["target", "prest-url", "prest-jwt-key", "prest-database", "prest-admin", "pam-server-url", "pam-token"];
 const MODIFY_KEYS: Env = {
+    "pam-server-url": "PAM_SERVER_URL",
+    "pam-token": "PAM_TOKEN",
     "prest-url": "PREST_URL",
     "prest-jwt-key": "PREST_JWT_KEY",
     "prest-database": "PREST_DATABASE",
@@ -198,6 +200,7 @@ function mask(value: string | undefined): string {
 
 function describe(env: Env): string {
     if (env.MODE === "vault") return `vault at ${env.VAULT_PATH}`;
+    if (env.PAM_SERVER_URL) return `PAM-server at ${env.PAM_SERVER_URL} (token ${mask(env.PAM_TOKEN)})`;
     if ((env.MEMORY_BACKEND || "qdrant").toLowerCase() === "postgres") {
         return `pgvector via pREST at ${env.PREST_URL} (JWT key ${mask(env.PREST_JWT_KEY)})`;
     }
@@ -241,9 +244,12 @@ function startStack(backend: string): Env {
     fs.mkdirSync(dir, { recursive: true });
     const compose = path.join(dir, "compose.yml");
     if (!fs.existsSync(compose)) fs.copyFileSync(path.join(PKG_ROOT, "stack", backend, "compose.yml"), compose);
+    const init = path.join(PKG_ROOT, "stack", backend, "init");
+    if (fs.existsSync(init)) fs.cpSync(init, path.join(dir, "init"), { recursive: true });
 
     fs.mkdirSync(path.join(dir, "secrets"), { recursive: true });
     secretFile(path.join(dir, "secrets", "postgres_password.txt"));
+    secretFile(path.join(dir, "secrets", "pam_server_key.txt"));
     const env: Env = {
         MEMORY_BACKEND: "postgres",
         PREST_URL: "http://127.0.0.1:3000",
@@ -258,10 +264,20 @@ function startStack(backend: string): Env {
 
 async function chooseStore(docker: boolean): Promise<{ env: Env; local?: string }> {
     log("memories are stored in PostgreSQL with pgvector, behind pREST");
-    const target = await choose("Where should the store run", ["local", "cloud"], docker ? "local" : "cloud", "target");
+    const target = await choose("Where should the store run", ["local", "cloud", "pam-server"], docker ? "local" : "cloud", "target");
     if (target === "local") {
         if (!docker) throw new Error("Docker is not running. Start it, or use --target cloud.");
         return { env: {}, local: "pgvector" };
+    }
+    if (target === "pam-server") {
+        const token = opts["pam-token"];
+        return {
+            env: {
+                MEMORY_BACKEND: "postgres",
+                PAM_SERVER_URL: await flagOr("pam-server-url", "  PAM-server URL"),
+                PAM_TOKEN: typeof token === "string" ? token : await askSecret("  PAM-server token")
+            }
+        };
     }
     const key = opts["prest-jwt-key"];
     return {
@@ -308,10 +324,19 @@ function writeConfig(env: Env): () => void {
 async function checkStore() {
     const { client, readVectorSize } = await import("./init.js");
     const config = (await import("./config.js")).default;
+    const { PrestVectorClient } = await import("./backends/prest.js");
+    if (config.PAM_SERVER_URL) {
+        const { forward } = await import("./remote.js");
+        const { text, isError } = await forward("code_graph", { project_name: CHECK_PROJECT, op: "stats" });
+        if (isError) throw new Error(text);
+        log("PAM-server reachable, token accepted");
+        return null;
+    }
 
     let collections: Array<{ name: string }> = [];
     for (let attempt = 1; ; attempt++) {
         try {
+            if (client instanceof PrestVectorClient) await client.migrate();
             collections = (await client.getCollections()).collections;
             break;
         } catch (error) {
@@ -388,10 +413,10 @@ function register(legacy: string[]) {
     mergeSettings();
 }
 
-async function verify(client: { getCollections(): Promise<{ collections: Array<{ name: string }> }>; deleteCollection(name: string): Promise<unknown> }) {
-    const r = spawnSync(process.execPath, [path.join(PKG_ROOT, "dist", "cli.js"), "context", CHECK_PROJECT], { encoding: "utf8" });
-    for (const { name } of (await client.getCollections()).collections) {
-        if (name.endsWith(`_${CHECK_PROJECT}`)) await client.deleteCollection(name);
+async function verify(client: { getCollections(): Promise<{ collections: Array<{ name: string }> }>; deleteCollection(name: string): Promise<unknown> } | null) {
+    const r = spawnSync(process.execPath, [path.join(PKG_ROOT, "dist", "cli.js"), client ? "context" : "stats", CHECK_PROJECT], { encoding: "utf8" });
+    for (const { name } of client ? (await client.getCollections()).collections : []) {
+        if (name.endsWith(`_${CHECK_PROJECT}`)) await client?.deleteCollection(name);
     }
     if (r.status !== 0) throw new Error(`verify failed: ${(r.stderr || r.stdout).trim()}`);
     JSON.parse(r.stdout);

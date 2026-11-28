@@ -104,10 +104,37 @@ function embedText(node: CodeNode): string {
     return `${node.label} ${node.source_file}`.trim();
 }
 
-async function indexCodeGraph(projectName: string, rootDir: string): Promise<IndexResult> {
+async function extractNodes(rootDir: string): Promise<CodeNode[]> {
     const root = resolve(rootDir);
-    const graph = await extractCodeGraph(root);
-    const nodes = parseGraph(graph, root);
+    return parseGraph(await extractCodeGraph(root), root);
+}
+
+function checkNodes(raw: unknown): CodeNode[] {
+    if (!Array.isArray(raw) || raw.length > MAX_CODE_NODES) throw new Error(`nodes must be an array of at most ${MAX_CODE_NODES}`);
+    const edges = (list: unknown) => (Array.isArray(list) ? list : []).map((e: any) => ({
+        id: String(e?.id ?? ""),
+        relation: String(e?.relation ?? "related"),
+        ...(e?.confidence ? { confidence: String(e.confidence) } : {})
+    }));
+    return raw.map((n: any) => {
+        if (typeof n?.node_id !== "string" || !n.node_id) throw new Error("every node needs a node_id");
+        const node = {
+            node_id: n.node_id,
+            label: String(n.label ?? n.node_id),
+            source_file: String(n.source_file ?? ""),
+            source_location: String(n.source_location ?? ""),
+            out: edges(n.out),
+            in: edges(n.in)
+        };
+        return { ...node, hash: nodeHash(node) };
+    });
+}
+
+async function indexCodeGraph(projectName: string, rootDir: string): Promise<IndexResult> {
+    return storeCodeGraph(projectName, await extractNodes(rootDir));
+}
+
+async function storeCodeGraph(projectName: string, nodes: CodeNode[]): Promise<IndexResult> {
     const collectionName = await ensureCodeCollection(projectName);
 
     const { points: existing } = await client.scroll(collectionName, {
@@ -279,5 +306,5 @@ async function searchCodeNodes(projectName: string, query: string, limit: number
         .map((p) => ({ score: p.score, label: p.payload!.metadata.label, location: location(p.payload!.metadata) }));
 }
 
-export { parseGraph, renderCodeGraph, indexCodeGraph, queryCodeGraph, codeGraphStats, searchCodeNodes };
+export { parseGraph, renderCodeGraph, indexCodeGraph, extractNodes, checkNodes, storeCodeGraph, queryCodeGraph, codeGraphStats, searchCodeNodes };
 export type { CodeNode };

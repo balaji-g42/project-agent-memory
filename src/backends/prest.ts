@@ -1,8 +1,5 @@
 import axios from "axios";
-import { createHash } from "node:crypto";
-import { mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { dirname, join } from "node:path";
-import config, { CONFIG_FILE } from "../config.js";
+import config from "../config.js";
 import type { VectorClient } from "../types.js";
 import {
     toVectorHeaderValue,
@@ -19,9 +16,10 @@ function baseUrl(): string {
     return config.PREST_URL;
 }
 
-function authHeader(): Record<string, string> {
+function authHeader(location: string): Record<string, string> {
     if (!config.PREST_JWT_KEY) throw new Error("PREST_JWT_KEY is not configured");
-    const token = signPrestAdminJwt(config.PREST_JWT_KEY, config.PREST_REGISTER_ADMIN);
+    const user = location === "memory" ? config.PREST_APP_USER : config.PREST_REGISTER_ADMIN;
+    const token = signPrestAdminJwt(config.PREST_JWT_KEY, user);
     return { Authorization: `Bearer ${token}` };
 }
 
@@ -63,18 +61,6 @@ function buildParams(params: Record<string, string | number | string[] | undefin
     return qs;
 }
 
-let repairSchema: (() => Promise<void>) | null = null;
-
-async function withRepair<T>(send: () => Promise<T>): Promise<T> {
-    try {
-        return await send();
-    } catch (err: any) {
-        if (!err?.response || !repairSchema) throw err;
-        await repairSchema();
-        return send();
-    }
-}
-
 async function execRead(
     location: string,
     name: string,
@@ -82,10 +68,10 @@ async function execRead(
     extraHeaders?: Record<string, string>
 ): Promise<any[]> {
     const qs = buildParams(params);
-    const { data } = await withRepair(() => axios.get(
+    const { data } = await axios.get(
         `${baseUrl()}/_QUERIES/${config.PREST_DATABASE}/${location}/${name}?${qs.toString()}`,
-        { headers: { ...authHeader(), ...extraHeaders } }
-    ));
+        { headers: { ...authHeader(location), ...extraHeaders } }
+    );
     return data as any[];
 }
 
@@ -96,60 +82,16 @@ async function execWrite(
     extraHeaders?: Record<string, string>
 ): Promise<any> {
     const qs = buildParams(params);
-    const { data } = await withRepair(() => axios.post(
+    const { data } = await axios.post(
         `${baseUrl()}/_QUERIES/${config.PREST_DATABASE}/${location}/${name}?${qs.toString()}`,
         {},
-        { headers: { ...authHeader(), ...extraHeaders } }
-    ));
+        { headers: { ...authHeader(location), ...extraHeaders } }
+    );
     return data;
 }
 
-const SCHEMA_MARKER = join(dirname(CONFIG_FILE), "prest-schema.key");
-
-function readMarker(): string {
-    try {
-        return readFileSync(SCHEMA_MARKER, "utf8");
-    } catch {
-        return "";
-    }
-}
-
 class PrestVectorClient implements VectorClient {
-    private ready: Promise<void> | null = null;
-
-    private schemaKey(): string {
-        return createHash("sha256")
-            .update([config.PREST_URL, config.PREST_DATABASE, config.VECTOR_DIM, this.createSchema.toString()].join("\n"))
-            .digest("hex");
-    }
-
-    private async ensureSchema(): Promise<void> {
-        if (!this.ready) {
-            const key = this.schemaKey();
-            if (readMarker() === key) {
-                this.ready = Promise.resolve();
-                repairSchema = () => {
-                    repairSchema = null;
-                    rmSync(SCHEMA_MARKER, { force: true });
-                    this.ready = null;
-                    return this.ensureSchema();
-                };
-                return this.ready;
-            }
-            this.ready = this.createSchema().then(() => {
-                try {
-                    mkdirSync(dirname(SCHEMA_MARKER), { recursive: true });
-                    writeFileSync(SCHEMA_MARKER, key, "utf8");
-                } catch {}
-            }).catch(err => {
-                this.ready = null;
-                throw err;
-            });
-        }
-        return this.ready;
-    }
-
-    private async createSchema(): Promise<void> {
+    async migrate(): Promise<void> {
         const dim = config.VECTOR_DIM;
 
         await registerPrestQuery("memory", "setup_extension", "SELECT 1", "CREATE EXTENSION IF NOT EXISTS vector");
@@ -243,6 +185,57 @@ class PrestVectorClient implements VectorClient {
             END;
             $fn$ LANGUAGE plpgsql`
         );
+        await registerPrestQuery(
+            "memory",
+            "setup_bank_history_fn",
+            "SELECT 1",
+            `CREATE OR REPLACE FUNCTION pam_bank_history() RETURNS trigger AS $fn$
+            DECLARE
+                prev jsonb;
+                archive text;
+            BEGIN
+                IF OLD.collection NOT LIKE 'memory\\_bank\\_%' OR OLD.payload->>'type' = 'projectSettings' THEN
+                    RETURN NEW;
+                END IF;
+                IF OLD.payload ? '_chunked' THEN
+                    prev := OLD.payload->'_prev';
+                ELSE
+                    prev := jsonb_build_object('hash', OLD.payload->'hash', 'version', OLD.payload->'version');
+                    archive := 'memory_archive_' || substr(OLD.collection, 13);
+                    INSERT INTO memory_collections (name, vector_size, distance)
+                    VALUES (archive, vector_dims(OLD.embedding), 'Cosine') ON CONFLICT (name) DO NOTHING;
+                    INSERT INTO memory_points (collection, id, payload, embedding)
+                    VALUES (
+                        archive,
+                        OLD.id || ':' || md5(OLD.payload::text),
+                        (OLD.payload - 'previous') || jsonb_build_object(
+                            'kind', 'superseded',
+                            'of', OLD.id,
+                            'archived_at', to_char(now() AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"')),
+                        OLD.embedding)
+                    ON CONFLICT (collection, id) DO NOTHING;
+                END IF;
+                IF NEW.payload ? '_chunked' THEN
+                    NEW.payload := NEW.payload || jsonb_build_object('_prev', prev);
+                    RETURN NEW;
+                END IF;
+                IF NEW.payload ? 'hash' AND prev->>'hash' IS NOT NULL AND (
+                    NEW.payload->>'prev_hash' IS DISTINCT FROM prev->>'hash'
+                    OR (NEW.payload->>'version')::int IS DISTINCT FROM (prev->>'version')::int + 1) THEN
+                    RAISE EXCEPTION 'hash chain break on %/%: needs prev_hash % and version %',
+                        OLD.collection, OLD.id, prev->>'hash', (prev->>'version')::int + 1;
+                END IF;
+                RETURN NEW;
+            END;
+            $fn$ LANGUAGE plpgsql`
+        );
+        await registerPrestQuery(
+            "memory",
+            "setup_bank_history_trigger",
+            "SELECT 1",
+            `CREATE OR REPLACE TRIGGER pam_bank_history BEFORE UPDATE ON memory_points
+             FOR EACH ROW EXECUTE FUNCTION pam_bank_history()`
+        );
 
         for (const name of [
             "setup_extension",
@@ -252,7 +245,9 @@ class PrestVectorClient implements VectorClient {
             "setup_embedding_idx",
             "setup_updated_idx",
             "setup_timestamp_idx",
-            "setup_filter_match_fn"
+            "setup_filter_match_fn",
+            "setup_bank_history_fn",
+            "setup_bank_history_trigger"
         ]) {
             await execWrite("memory", name, {});
         }
@@ -391,13 +386,11 @@ class PrestVectorClient implements VectorClient {
     }
 
     async getCollections(): Promise<{ collections: Array<{ name: string }> }> {
-        await this.ensureSchema();
         const rows = await execRead("memory", "get_collections", {});
         return { collections: rows.map((r: any) => ({ name: r.name })) };
     }
 
     async getCollection(name: string): Promise<any> {
-        await this.ensureSchema();
         const rows = await execRead("memory", "get_collection", { name });
         if (rows.length === 0) throw new Error(`Collection ${name} not found`);
         return {
@@ -407,7 +400,6 @@ class PrestVectorClient implements VectorClient {
     }
 
     async createCollection(name: string, options: { vectors: { size: number; distance: string } }): Promise<boolean> {
-        await this.ensureSchema();
         if (options.vectors.size !== config.VECTOR_DIM) {
             throw new Error(
                 `Cannot create ${name} with vector size ${options.vectors.size}: ` +
@@ -423,7 +415,6 @@ class PrestVectorClient implements VectorClient {
     }
 
     async deleteCollection(name: string): Promise<boolean> {
-        await this.ensureSchema();
         await execWrite("memory", "delete_collection_points", { collection: name });
         await execWrite("memory", "delete_collection_row", { name });
         return true;
@@ -433,7 +424,6 @@ class PrestVectorClient implements VectorClient {
         name: string,
         options: { wait?: boolean; points: Point[]; update_mode?: "upsert" | "insert_only" | "update_only"; update_filter?: Filter }
     ): Promise<any> {
-        await this.ensureSchema();
         const mode = options.update_mode ?? "upsert";
         const filter_json = options.update_filter ? JSON.stringify(options.update_filter) : undefined;
         const queries = mode === "update_only"
@@ -464,7 +454,6 @@ class PrestVectorClient implements VectorClient {
         name: string,
         options: { ids: Array<string | number>; with_payload?: boolean; with_vector?: boolean }
     ): Promise<Array<{ id: string; payload?: Record<string, any>; vector?: number[] }>> {
-        await this.ensureSchema();
         if (options.ids.length === 0) return [];
         const rows = await execRead("memory", "retrieve_points", {
             collection: name,
@@ -481,7 +470,6 @@ class PrestVectorClient implements VectorClient {
         name: string,
         options: { query: number[]; limit?: number; filter?: Filter; with_payload?: boolean; with_vector?: boolean }
     ): Promise<{ points: Array<{ id: string; score: number; payload?: Record<string, any>; version: number }> }> {
-        await this.ensureSchema();
         const { score } = distance();
         const rows = await execRead("memory", "search_points", {
             collection: name,
@@ -502,7 +490,6 @@ class PrestVectorClient implements VectorClient {
         name: string,
         options: { filter?: Filter; limit?: number; offset?: string | number; with_payload?: boolean; with_vector?: boolean }
     ): Promise<{ points: Array<{ id: string; payload?: Record<string, any> }>; next_page_offset: number | null }> {
-        await this.ensureSchema();
         const limit = options.limit ?? 10;
         const offset = Number(options.offset) || 0;
         const rows = await execRead("memory", "scroll_page", {
@@ -521,7 +508,6 @@ class PrestVectorClient implements VectorClient {
     }
 
     async delete(name: string, options: { wait?: boolean; points: Array<string | number> }): Promise<any> {
-        await this.ensureSchema();
         if (options.points.length === 0) return { status: "completed" };
         const ids = options.points.map(String);
         for (let i = 0; i < ids.length; i += 100) {
@@ -531,4 +517,4 @@ class PrestVectorClient implements VectorClient {
     }
 }
 
-export { PrestVectorClient };
+export { PrestVectorClient, execRead, execWrite };

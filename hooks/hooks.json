@@ -24,7 +24,7 @@
     ],
     "PreToolUse": [
       {
-        "matcher": "Grep|Glob|Read|Edit|Write|MultiEdit",
+        "matcher": "Grep|Glob|Read|Edit|Write|MultiEdit|Bash|mcp__.*memory_admin",
         "hooks": [
           {
             "type": "command",
