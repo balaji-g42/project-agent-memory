@@ -14,10 +14,49 @@
   "keywords": ["memory", "mcp", "qdrant", "pgvector", "context"],
   "icon": "./assets/icon.png",
   "skills": "./skill/",
+  "userConfig": {
+    "store": {
+      "type": "string",
+      "title": "Store",
+      "description": "local: hive for this machine only, needs Docker. cloud: hive for all your machines, self-hostable pREST. Used only when ~/mcp/project-agent-memory/config.json does not exist yet.",
+      "options": ["local", "cloud"],
+      "default": "cloud"
+    },
+    "prest_url": {
+      "type": "string",
+      "title": "pREST URL",
+      "description": "Cloud only. Base URL of your pREST server, for example https://pg-mem.example.com"
+    },
+    "prest_jwt_key": {
+      "type": "string",
+      "title": "pREST JWT key",
+      "description": "Cloud only. JWT signing key of your pREST server.",
+      "sensitive": true
+    },
+    "prest_database": {
+      "type": "string",
+      "title": "pREST database",
+      "description": "Cloud only. Database name.",
+      "default": "memory"
+    },
+    "prest_admin": {
+      "type": "string",
+      "title": "pREST admin name",
+      "description": "Cloud only. Admin user that registers queries.",
+      "default": "admin"
+    }
+  },
   "mcpServers": {
     "mem": {
       "command": "node",
-      "args": ["${CLAUDE_PLUGIN_ROOT}/bin/server.cjs"]
+      "args": ["${CLAUDE_PLUGIN_ROOT}/bin/server.cjs"],
+      "env": {
+        "PAM_SEED_STORE": "${user_config.store}",
+        "PAM_SEED_PREST_URL": "${user_config.prest_url}",
+        "PAM_SEED_PREST_JWT_KEY": "${user_config.prest_jwt_key}",
+        "PAM_SEED_PREST_DATABASE": "${user_config.prest_database}",
+        "PAM_SEED_PREST_ADMIN": "${user_config.prest_admin}"
+      }
     }
   }
 }

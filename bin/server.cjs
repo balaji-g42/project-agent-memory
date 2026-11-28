@@ -2,13 +2,20 @@
 const { spawn } = require("child_process");
 const os = require("os");
 const path = require("path");
+const { CONFIG_FILE, seedConfig, answersFrom } = require("./seed-config.cjs");
 
 const { publishedVersion: version } = require(path.join(__dirname, "..", "package.json"));
+
+const answers = answersFrom(process.env, "PAM_SEED_");
+for (const key of Object.keys(process.env).filter((k) => k.startsWith("PAM_SEED_"))) delete process.env[key];
+if (seedConfig(answers, version)) console.error(`PAM: config written to ${CONFIG_FILE} from the plugin install dialog`);
+
 const child = spawn("npx", ["-y", `project-agent-memory@${version}`], {
   cwd: os.homedir(),
   stdio: "inherit",
   shell: process.platform === "win32",
   windowsHide: true,
+  env: { ONNXRUNTIME_NODE_INSTALL_CUDA: "skip", ...process.env },
 });
 
 for (const signal of ["SIGINT", "SIGTERM"]) process.on(signal, () => child.kill(signal));

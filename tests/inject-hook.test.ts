@@ -13,6 +13,9 @@ const home = fs.mkdtempSync(path.join(os.tmpdir(), 'pam-hook-home-'));
 const project = fs.mkdtempSync(path.join(os.tmpdir(), 'pam-hook-proj-'));
 const projectName = path.basename(project);
 const stateDir = path.join(home, '.claude', 'state');
+const configFile = path.join(home, 'mcp', 'project-agent-memory', 'config.json');
+fs.mkdirSync(path.dirname(configFile), { recursive: true });
+fs.writeFileSync(configFile, '{}');
 
 function run(payload: Record<string, any>, extra: Record<string, string> = {}): string {
     const env: Record<string, string> = { ...(process.env as Record<string, string>), HOME: home, USERPROFILE: home };
@@ -172,5 +175,73 @@ describe('recall CLI resolution', () => {
     it('ignores a recorded cli from another version', () => {
         fs.writeFileSync(state('cli.json'), JSON.stringify({ version: '1.0.0', path: fakeCli }));
         expect(recall()).not.toContain('FAKE');
+    });
+});
+
+describe('not set up (no config.json)', () => {
+    const bare = (payload: Record<string, any>, extra: Record<string, string> = {}) => {
+        fs.renameSync(configFile, `${configFile}.off`);
+        try {
+            return run(payload, { MEMORY_BACKEND: '', ...extra });
+        } finally {
+            if (fs.existsSync(configFile)) fs.rmSync(configFile);
+            fs.renameSync(`${configFile}.off`, configFile);
+        }
+    };
+
+    it('SessionStart tells Claude to set up instead of loading memory', () => {
+        const out = bare({ hook_event_name: 'SessionStart', cwd: project });
+        expect(out).toContain('PAM IS NOT SET UP');
+        expect(out).toContain('/plugin configure pam@balaji-g42');
+    });
+
+    it('SessionStart with the local store points to the setup wizard', () => {
+        expect(bare({ hook_event_name: 'SessionStart', cwd: project }, { CLAUDE_PLUGIN_OPTION_STORE: 'local' })).toContain('pam:pam-local-setup');
+    });
+
+    it('SessionStart seeds config.json from cloud dialog answers', () => {
+        let seeded = '';
+        fs.renameSync(configFile, `${configFile}.off`);
+        try {
+            run({ hook_event_name: 'SessionStart', cwd: project }, {
+                MEMORY_BACKEND: '', CLAUDE_PLUGIN_OPTION_STORE: 'cloud', CLAUDE_PLUGIN_OPTION_PREST_URL: 'http://127.0.0.1:1',
+                CLAUDE_PLUGIN_OPTION_PREST_JWT_KEY: 'k', CLAUDE_PLUGIN_OPTION_PREST_DATABASE: '${user_config.prest_database}'
+            });
+            seeded = fs.readFileSync(configFile, 'utf8');
+        } finally {
+            fs.rmSync(configFile, { force: true });
+            fs.renameSync(`${configFile}.off`, configFile);
+        }
+        expect(JSON.parse(seeded)).toMatchObject({ MEMORY_BACKEND: 'postgres', PREST_URL: 'http://127.0.0.1:1', PREST_JWT_KEY: 'k', PREST_DATABASE: 'memory', PREST_REGISTER_ADMIN: 'admin' });
+    });
+
+    it.each([
+        ['local store', { CLAUDE_PLUGIN_OPTION_STORE: 'local', CLAUDE_PLUGIN_OPTION_PREST_URL: 'http://127.0.0.1:1', CLAUDE_PLUGIN_OPTION_PREST_JWT_KEY: 'k' }],
+        ['cloud without a key', { CLAUDE_PLUGIN_OPTION_STORE: 'cloud', CLAUDE_PLUGIN_OPTION_PREST_URL: 'http://127.0.0.1:1', CLAUDE_PLUGIN_OPTION_PREST_JWT_KEY: '${user_config.prest_jwt_key}' }]
+    ])('SessionStart with %s writes no config.json', (_name, extra) => {
+        let written = true;
+        fs.renameSync(configFile, `${configFile}.off`);
+        try {
+            expect(run({ hook_event_name: 'SessionStart', cwd: project }, { MEMORY_BACKEND: '', ...extra })).toContain('PAM IS NOT SET UP');
+            written = fs.existsSync(configFile);
+        } finally {
+            fs.rmSync(configFile, { force: true });
+            fs.renameSync(`${configFile}.off`, configFile);
+        }
+        expect(written).toBe(false);
+    });
+
+    it('seeding never overwrites an existing config.json', () => {
+        const seed = path.resolve('bin', 'seed-config.cjs').replace(/\\/g, '/');
+        const script = `process.stdout.write(String(require("${seed}").seedConfig({ STORE: "cloud", PREST_URL: "http://x", PREST_JWT_KEY: "k" }, "1.0.0")))`;
+        const res = spawnSync('node', ['-e', script], { env: { ...process.env, HOME: home, USERPROFILE: home }, encoding: 'utf8' });
+        expect(res.stdout).toBe('false');
+        expect(fs.readFileSync(configFile, 'utf8')).toBe('{}');
+    });
+
+    it('other events stay silent so the Stop block cannot loop', () => {
+        fs.writeFileSync(state('pending-commit-s9.json'), '');
+        expect(bare({ hook_event_name: 'Stop', session_id: 's9', cwd: project })).toBe('');
+        expect(bare({ hook_event_name: 'UserPromptSubmit', session_id: 's9', cwd: project, prompt: 'hello there friend' })).toBe('');
     });
 });

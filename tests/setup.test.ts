@@ -32,54 +32,60 @@ afterAll(() => {
 });
 
 describe('parseArgs', () => {
-    it('accepts --no-index as a boolean flag', () => {
-        expect(setup.parseArgs(['--no-index'])).toEqual({ 'no-index': true });
+    it('accepts --modify as a boolean flag', () => {
+        expect(setup.parseArgs(['--modify'])).toEqual({ modify: true });
     });
 
-    it('accepts --index-root with a value', () => {
-        expect(setup.parseArgs(['--index-root', './src', '--yes'])).toEqual({ 'index-root': './src', yes: true });
+    it('accepts --prest-url with a value', () => {
+        expect(setup.parseArgs(['--prest-url', 'https://p.example', '--yes'])).toEqual({ 'prest-url': 'https://p.example', yes: true });
     });
 
-    it('rejects --index-root without a value', () => {
-        expect(() => setup.parseArgs(['--index-root'])).toThrow('Unknown or incomplete option');
+    it('rejects --prest-url without a value', () => {
+        expect(() => setup.parseArgs(['--prest-url'])).toThrow('Unknown or incomplete option');
     });
 
-    it('rejects an unknown option', () => {
+    it('rejects removed and unknown options', () => {
+        expect(() => setup.parseArgs(['--mode', 'mcp'])).toThrow('Unknown or incomplete option');
         expect(() => setup.parseArgs(['--nope'])).toThrow('Unknown or incomplete option');
     });
 });
 
-describe('mergeSettings hook groups', () => {
-    const postToolGroups = () => readSettings().hooks.PostToolUse as any[];
+describe('pick', () => {
+    const options = ['local', 'cloud'];
 
-    it('adds every hook group from hooks.json on a fresh install', () => {
-        setup.mergeSettings('mcp');
-        expect(postToolGroups().length).toBe(hooksJson.PostToolUse.length);
-        expect(Object.keys(readSettings().hooks).sort()).toEqual(Object.keys(hooksJson).sort());
+    it('accepts a menu number', () => {
+        expect(setup.pick('2', options)).toBe('cloud');
+    });
+
+    it('rejects names, out-of-range and non-integer numbers', () => {
+        expect(setup.pick('cloud', options)).toBeUndefined();
+        expect(setup.pick('0', options)).toBeUndefined();
+        expect(setup.pick('3', options)).toBeUndefined();
+        expect(setup.pick('1.5', options)).toBeUndefined();
+    });
+});
+
+describe('mergeSettings', () => {
+    it('removes old pam hook groups and the copied hook, keeps foreign hooks, adds the plugin permission', () => {
+        const groups = Object.fromEntries(Object.entries(hooksJson).map(([event, list]) => [event,
+            list.map((g: any) => ({ ...g, hooks: [{ type: 'command', command: `node "${hookDest}"` }] }))]));
+        groups.PostToolUse.push({ matcher: 'Foo', hooks: [{ type: 'command', command: 'node other.js' }] });
+        fs.mkdirSync(path.dirname(hookDest), { recursive: true });
+        fs.writeFileSync(hookDest, '');
+        fs.writeFileSync(settingsFile, JSON.stringify({ hooks: groups }));
+
+        setup.mergeSettings();
+
+        const settings = readSettings();
+        expect(settings.hooks).toEqual({ PostToolUse: [{ matcher: 'Foo', hooks: [{ type: 'command', command: 'node other.js' }] }] });
+        expect(settings.permissions.allow).toEqual(['mcp__plugin_pam_mem__*']);
+        expect(fs.existsSync(hookDest)).toBe(false);
     });
 
     it('is idempotent on a second run', () => {
         const before = readSettings();
-        setup.mergeSettings('mcp');
+        setup.mergeSettings();
         expect(readSettings()).toEqual(before);
-    });
-
-    it('replaces a stale pam group instead of duplicating it, and keeps foreign hooks', () => {
-        const settings = readSettings();
-        const staleMatcher = 'Bash|PowerShell|mcp__(plugin_project-agent-memory_)?pam__(memory_(create|update)|code_graph)';
-        const current = hooksJson.PostToolUse.find((g: any) => g.matcher?.includes('memory_')).matcher;
-        settings.hooks.PostToolUse = settings.hooks.PostToolUse.filter((g: any) => g.matcher !== current);
-        settings.hooks.PostToolUse.push({ matcher: staleMatcher, hooks: [{ type: 'command', command: `node "${hookDest}"` }] });
-        settings.hooks.PostToolUse.push({ matcher: 'Foo', hooks: [{ type: 'command', command: 'node other.js' }] });
-        fs.writeFileSync(settingsFile, JSON.stringify(settings));
-
-        setup.mergeSettings('mcp');
-
-        const matchers = postToolGroups().map((g: any) => g.matcher);
-        expect(matchers).not.toContain(staleMatcher);
-        expect(matchers.filter((m: string) => m === current).length).toBe(1);
-        expect(matchers).toContain('Foo');
-        expect(postToolGroups().length).toBe(hooksJson.PostToolUse.length + 1);
     });
 });
 
