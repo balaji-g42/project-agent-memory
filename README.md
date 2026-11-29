@@ -50,7 +50,7 @@ Flags skip the matching question. With `--yes`, every other question takes its d
 
 | Flag | Values |
 |---|---|
-| `--target` | `local` or `cloud` |
+| `--target` | `local`, `cloud` or `pam-server` |
 | `--prest-url`, `--prest-jwt-key`, `--prest-database`, `--prest-admin` | cloud pREST |
 | `--replace-memory` | replace an existing `config.json` without asking |
 | `--modify` | with one or more `--prest-*` flags: change only those keys in `config.json` (old copy kept as `.bak`) |
@@ -116,7 +116,7 @@ PREST_REGISTER_ADMIN=admin
 PREST_DATABASE=memory
 ```
 
-The tables (`memory_collections`, `memory_points`, `pam_users`, `pam_roles`, `pam_tokens`) and the registered pREST queries are created by `pam-server migrate`. PAM-server runs it on every start and `setup` runs it for a local store. Clients never register queries at runtime. `PREST_JWT_KEY` must match the key pREST's own config was started with (used to sign the admin bearer token for registered-query calls). See [`instructions/migration_plan.md/plan.md`](instructions/migration_plan.md/plan.md) §4 for the schema and design notes. If you have existing data in Qdrant, move it with [Migrating Qdrant data into Postgres](#migrating-qdrant-data-into-postgres) below.
+The tables (`memory_collections`, `memory_points`, `pam_users`, `pam_roles`, `pam_tokens`) and the registered pREST queries are created by `pam-server migrate`. PAM-server runs it on every start and `setup` runs it for a local store. Clients never register queries at runtime. `PREST_JWT_KEY` must match the key pREST's own config was started with (used to sign the admin bearer token for registered-query calls). If you have existing data in Qdrant, move it with [Migrating Qdrant data into Postgres](#migrating-qdrant-data-into-postgres) below.
 
 ### PAM-server (shared hive)
 

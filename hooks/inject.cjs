@@ -53,7 +53,7 @@ function memorySetup() {
   const mode = (setting(file, "MODE") || (process.env.CLAUDE_PLUGIN_ROOT ? "plugin" : "mcp")).toLowerCase();
   const prefix = mode === "plugin" ? "mcp__plugin_pam_mem__" : "mcp__mem__";
   const backend =
-    (setting(file, "MEMORY_BACKEND") || "qdrant").toLowerCase() === "postgres"
+    (setting(file, "MEMORY_BACKEND") || "postgres").toLowerCase() === "postgres"
       ? `pgvector via pREST at ${hostOf(setting(file, "PREST_URL"))}`
       : `Qdrant at ${hostOf(setting(file, "QDRANT_URL") || "http://localhost:6333")}`;
   return { mode, prefix, backend };

@@ -65,7 +65,7 @@ const config: Config = {
     OPENAI_API_KEY: setting("OPENAI_API_KEY") || "",
     QDRANT_URL: setting("QDRANT_URL") || "http://localhost:6333",
     QDRANT_API_KEY: setting("QDRANT_API_KEY") || null,
-    MEMORY_BACKEND: (setting("MEMORY_BACKEND") || "qdrant").toLowerCase(),
+    MEMORY_BACKEND: (setting("MEMORY_BACKEND") || "postgres").toLowerCase(),
     POSTGRES_URL: setting("POSTGRES_URL") || "postgresql://postgres@localhost:5432/memory",
     POSTGRES_PASSWORD: setting("POSTGRES_PASSWORD") || null,
     PREST_URL: setting("PREST_URL") || null,

@@ -38,7 +38,7 @@ describe('Memory MCP v3 tool surface', () => {
     afterAll(async () => {
         await client.close();
 
-        if ((process.env.MEMORY_BACKEND || 'qdrant').toLowerCase() === 'postgres') {
+        if ((process.env.MEMORY_BACKEND || 'postgres').toLowerCase() === 'postgres') {
             const { PrestVectorClient } = await import('../src/backends/prest.js');
             const prest = new PrestVectorClient();
             await prest.deleteCollection(`memory_bank_${PROJECT}`).catch(() => {});

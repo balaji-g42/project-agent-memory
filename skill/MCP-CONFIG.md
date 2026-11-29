@@ -16,7 +16,7 @@ You need a reachable Qdrant, or a Postgres/pgvector instance sitting behind a pR
 
 | Variable | Default | Description |
 |----------|---------|-------------|
-| `MEMORY_BACKEND` | `qdrant` | `qdrant` or `postgres` |
+| `MEMORY_BACKEND` | `postgres` | `postgres` or `qdrant` |
 | `POOL_SIZE` | `10` | Client pool size, applies to the selected backend |
 
 ### Qdrant
@@ -36,8 +36,16 @@ You need a reachable Qdrant, or a Postgres/pgvector instance sitting behind a pR
 | `PREST_JWT_KEY` | unset | Must match the key pREST was started with; used to sign the admin bearer token |
 | `PREST_REGISTER_ADMIN` | `admin` | pREST admin username the registered queries run as |
 | `PREST_DATABASE` | `memory` | Database name as known to pREST |
+| `PREST_APP_USER` | `pam-server-app` | pREST user the memory queries run as |
 
-Requires the `vector` extension. Tables `memory_collections` and `memory_points`, and the registered pREST queries the server calls, are created on first use.
+Requires the `vector` extension. Tables `memory_collections` and `memory_points`, and the registered pREST queries the server calls, are created by `pam-server migrate` (setup runs it for you).
+
+### PAM-server (shared hive)
+
+| Variable | Default | Description |
+|----------|---------|-------------|
+| `PAM_SERVER_URL` | unset | PAM-server endpoint. When set, every tool call goes there and the pREST settings above are not needed on the client |
+| `PAM_TOKEN` | unset | Your per-user token, issued by the operator with `pam-server user add` |
 
 ### Vectors
 

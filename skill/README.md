@@ -106,17 +106,18 @@ node skill/migrate-qdrant-to-pgvector.mjs --all \
 
 ## Tools
 
-Seven tools, all taking `project_name`:
+Eight tools, all taking `project_name`:
 
 | Tool | Purpose |
 |------|---------|
 | `memory_create` | Store entries (`items[]`) of a given memory type, with optional filterable `metadata` |
 | `memory_read` | Run one or more queries (`queries[]`): semantic search (`query_text`) or list by recency |
 | `memory_update` | Update entries by id (`items[]`), re-embedding when content changes |
-| `memory_delete` | Permanently delete entries by id |
+| `memory_delete` | Delete entries by id: permanent in your own project, archived in another |
 | `memory_context` | Read, and optionally patch, product context / active context / system patterns |
 | `memory_graph` | `link` / `neighbors` / `unlink` - typed edges between entries and traversal over them |
-| `memory_admin` | `export` / `import` / `summarize` |
+| `memory_admin` | `export` / `import` / `summarize`, collection ops, hive ops (`list_projects`, `set_visibility`, `list_archive`, `restore`, `purge`, `history`, `verify`) |
+| `code_graph` | `query` / `index` / `stats` - code structure graph (symbols, callers, callees) of a repo |
 
 The four CRUD tools take arrays, so a single write and a batch write are the same call.
 
@@ -227,4 +228,4 @@ MIT License
 
 ## Version
 
-3.0.0
+3.4.4

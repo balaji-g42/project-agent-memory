@@ -201,7 +201,7 @@ function mask(value: string | undefined): string {
 function describe(env: Env): string {
     if (env.MODE === "vault") return `vault at ${env.VAULT_PATH}`;
     if (env.PAM_SERVER_URL) return `PAM-server at ${env.PAM_SERVER_URL} (token ${mask(env.PAM_TOKEN)})`;
-    if ((env.MEMORY_BACKEND || "qdrant").toLowerCase() === "postgres") {
+    if ((env.MEMORY_BACKEND || "postgres").toLowerCase() === "postgres") {
         return `pgvector via pREST at ${env.PREST_URL} (JWT key ${mask(env.PREST_JWT_KEY)})`;
     }
     return `Qdrant at ${env.QDRANT_URL || "http://localhost:6333"} (API key ${mask(env.QDRANT_API_KEY)})`;

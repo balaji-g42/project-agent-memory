@@ -1,11 +1,11 @@
 ---
 name: project-agent-memory
-description: Persistent project memory backed by Qdrant or PostgreSQL/pgvector, selected with one environment variable. Use this when you need to store or recall context, decisions, progress, or patterns across conversations. Provides 7 tools - memory_create, memory_read, memory_update, memory_delete, memory_context, memory_graph, memory_admin. Use when the user asks to remember something, recall past decisions, track progress, link related memories, search project history, or look up or write to another project's memory.
+description: Persistent project memory backed by PostgreSQL/pgvector (default) or Qdrant, alone or shared through a PAM-server. Use this when you need to store or recall context, decisions, progress, or patterns across conversations. Provides 8 tools - memory_create, memory_read, memory_update, memory_delete, memory_context, memory_graph, memory_admin, code_graph. Use when the user asks to remember something, recall past decisions, track progress, link related memories, search project history, or look up or write to another project's memory.
 ---
 
 # Project Agent Memory
 
-Persistent, semantically searchable project memory. Seven tools, one collection per project (`memory_bank_<project_name>`).
+Persistent, semantically searchable project memory. Eight tools, one collection per project (`memory_bank_<project_name>`).
 
 ## project_name
 
@@ -26,7 +26,7 @@ Exactly these eight values are valid for `memory_type`:
 | `customData` | Verbatim documents and blobs |
 | `knowledgeLink` | Graph edges written by `memory_graph`; do not create these directly |
 
-## The seven tools
+## The eight tools
 
 The four CRUD tools take arrays, so one write and a batch write are the same call - send one element or many.
 
@@ -132,7 +132,17 @@ Relate entries to each other and walk those relations. Use it when the connectio
 { "project_name": "my-app", "op": "export" }
 ```
 
-`export` dumps the bank as markdown, `import` (with `markdown`) reads that same format back, `summarize` (with `content`) condenses a long text before you store it, `delete_collection` permanently deletes the whole memory bank (and its archive) for a project. Hive ops: `list_projects`, `set_visibility`, `list_archive`, `restore`, `purge`, `history` - see Hive memory below.
+`export` dumps the bank as markdown, `import` (with `markdown`) reads that same format back, `summarize` (with `content`) condenses a long text before you store it, `delete_collection` permanently deletes the whole memory bank (and its archive) for a project, `create_collection` creates an empty one; both need the admin. `verify` (with `ids`) recomputes each entry's hash chain over its history and reports `broken` versions. Hive ops: `list_projects`, `set_visibility`, `list_archive`, `restore`, `purge`, `history` - see Hive memory below.
+
+### code_graph
+
+Code structure graph of a repo (functions, classes, imports, calls), parsed with tree-sitter. For where a symbol lives, what calls it or what it calls, use it before Grep, Glob or Read.
+
+```json
+{ "project_name": "my-app", "op": "query", "query": "verifyChain", "depth": 1 }
+```
+
+`op: "query"` matches by exact name first, then semantic, and walks call/import edges up to `depth` (0-3); `relation` restricts the edge type, `limit` (1-20) the seed matches. `op: "index"` with `root` (absolute repo path) builds or refreshes the graph incrementally; `op: "stats"` reports whether it is indexed. Any user with access to the hive can index and query any project's graph, since teams share code bases.
 
 ## Working pattern
 
@@ -156,14 +166,14 @@ Keep writes small - one idea per entry. A progress entry is at most five lines: 
 
 Every project's memory is public to other agents unless marked private. Use it to reuse what another project already learned, and to leave notes in it.
 
-- Discover: `memory_admin` `op: "list_projects"` lists the projects you can see.
+- Discover: only when the user asks about other projects, `memory_admin` `op: "list_projects"` lists the projects you can see. Through a PAM-server that is only the projects your role grants.
 - Search: `memory_read` with `target_project: ["other-app"]` (max 5 projects, no wildcard). Retrieval only: results are never injected into context for you, and each carries its source `project`. Default `limit` is 3, maximum 10.
 - `heat` (integer 1-10, per query): 10 is strict, only close matches; 1 is lenient, loose matches too. Default 5. Raise it when results look off-topic, lower it when nothing comes back.
 - Write: `memory_create`, `memory_update`, `memory_delete` accept `target_project` (a single project). Creating needs a project that is shared. Entries you write there are stamped with your project and session.
 - Update another project's entry: pass `expected_version` (from the `version` you read). A mismatch returns a conflict naming the current version: re-read, merge, retry. The old version is kept for the owner as `previous` and in `history`.
 - Delete another project's entry: it is archived. The owner restores it with `memory_admin` `op: "restore"`; only the admin (`PAM_ADMIN_USER`) can remove it for good with `op: "purge"`. Use `list_archive` and `history` (with `ids`) to inspect.
-- Privacy: set `private: true` on a `memory_create`/`memory_update` item to hide it from other projects. `memory_admin` `op: "set_visibility"` with `visibility: "private"|"public"` sets the project default; an entry's own `private` flag wins over it. Only the owning project can change visibility. To mark many entries, send an array of items.
-- Secrets: never store secrets, tokens, passwords or keys in memory; keep them in a vault. Mark anything sensitive `private`. If you find a secret already stored, mark that entry `private` and tell the user. A scan auto-marks obvious secrets private, but it is only a backstop and misses some.
+- Privacy: set `private: true` on a `memory_create`/`memory_update` item to hide it from other projects. `memory_admin` `op: "set_visibility"` with `visibility: "private"|"public"` sets the project default; an entry's own `private` flag wins over it. Only the owning project can change visibility, and making a project public needs the admin. To mark many entries, send an array of items.
+- Secrets: never store secrets, tokens, passwords or keys in memory; keep them in a vault. A write that looks like a secret is rejected ("Content looks like a secret; not stored"); the scan is a backstop and misses some. If you find a secret already stored, mark that entry `private` and tell the user.
 - Your own agent always sees everything in its own project, private or not.
 
 ## Command line (agents with a shell)
@@ -179,27 +189,14 @@ echo '{"project_name":"my-app","items":[{"memory_type":"progress","content":"...
 - Tool names: `memory_create`, `memory_read`, `memory_update`, `memory_delete`, `memory_context`, `memory_graph`, `memory_admin`, `code_graph`.
 - A tool error exits 1 with the message on stderr.
 - Not on PATH (plugin install): run `node <path>` with `path` from `~/.claude/state/pam-cli.json`, which the MCP server writes at start.
-- The CLI reads the same environment and config as the MCP server. Neither is a security boundary; access control belongs to the PAM server.
+- The CLI reads the same environment and config as the MCP server. Neither is a security boundary; access control belongs to the PAM-server.
 
 ## Configuration
 
-Embeddings run in-process on ONNX by default - no external embedding service needed. See `MCP-CONFIG.md` for the environment variables, including `MEMORY_BACKEND` (`qdrant` default, or `postgres` - which talks to Postgres through pREST, needing `PREST_URL`/`PREST_JWT_KEY`), `VECTOR_DIM` (default 768), `EMBEDDING_PROVIDER`, and how to point the OpenAI-compatible provider at Ollama, LM Studio or vLLM.
+Embeddings run in-process on ONNX by default - no external embedding service needed. See `MCP-CONFIG.md` for the environment variables, including `MEMORY_BACKEND` (`postgres` default - which talks to Postgres through pREST, needing `PREST_URL`/`PREST_JWT_KEY` - or `qdrant`), `VECTOR_DIM` (default 768), `EMBEDDING_PROVIDER`, and how to point the OpenAI-compatible provider at Ollama, LM Studio or vLLM.
+
+Shared hive: with `PAM_SERVER_URL` and `PAM_TOKEN` set (`npx project-agent-memory setup --target pam-server --pam-server-url <url> --pam-token <token>`), every tool call goes to the PAM-server, which checks your role and talks to pREST. The client then needs no `PREST_JWT_KEY`. `code_graph op=index` still parses the repo locally and sends the nodes.
 
 Changing `VECTOR_DIM` against an existing Qdrant collection recreates that collection and destroys its stored memories; the server warns on stderr when it does this. On Postgres the vector column width is fixed at schema creation, so a mismatch instead throws and changes nothing.
 
 Have existing data in Qdrant and want to move it into Postgres once? Run `migrate-qdrant-to-pgvector.mjs` in this directory (needs `--prest-url`/`--prest-jwt-key` or `$PREST_URL`/`$PREST_JWT_KEY` - the script writes through pREST, the same as the server does) - a one-time, one-way copy that handles source vectors of any dimension (truncate + re-normalize if wider than the target `VECTOR_DIM`, refuse rather than pad if narrower). `--project <name>` migrates one collection, `--all` migrates every `memory_bank_*` collection on the server (skipping, not aborting on, any that are narrower than the target). `node skill/migrate-qdrant-to-pgvector.mjs --help` for flags.
-
-## Migrating from v2.x
-
-The 35 v2 tools are condensed into 7. Mapping:
-
-| Old | New |
-|-----|-----|
-| `log_memory`, `log_decision`, `log_progress`, `update_system_patterns`, `store_custom_data`, `batch_log_memory` | `memory_create` |
-| `query_memory`, `semantic_search`, `get_decisions`, `search_decisions_fts`, `get_system_patterns`, `search_system_patterns`, `get_progress_with_status`, `search_progress_entries`, `get_custom_data`, `query_custom_data`, `search_custom_data`, `get_context_history`, `batch_query_memory`, `query_memory_summarized` | `memory_read` |
-| `update_custom_data`, `update_progress_with_status` | `memory_update` |
-| (none - deletion was not exposed) | `memory_delete` |
-| `get_product_context`, `update_product_context`, `get_active_context`, `update_active_context`, `initialize_workspace`, `batch_update_context` | `memory_context` |
-| `create_knowledge_link`, `get_knowledge_links` | `memory_graph` (plus `neighbors`, which v2 had no equivalent for) |
-| `summarize_text`, `export_memory_to_markdown`, `import_memory_from_markdown` | `memory_admin` |
-| `sync_memory`, `analyze_conversation` | removed |
