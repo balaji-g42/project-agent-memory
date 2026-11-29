@@ -408,6 +408,7 @@ function execCli(args, input, timeout) {
       cwd: cli ? undefined : os.homedir(),
       shell,
       windowsHide: true,
+      env: { ONNXRUNTIME_NODE_INSTALL_CUDA: "skip", ...process.env },
       stdio: ["pipe", "pipe", "pipe"],
     }).trim();
   } catch (err) {
@@ -513,7 +514,7 @@ function setupNote() {
   }
   const answers = seed.answersFrom(process.env, "CLAUDE_PLUGIN_OPTION_");
   if (seed.seedConfig(answers, pamVersion())) return "";
-  const setup = `npx -y project-agent-memory@${pamVersion()} setup`;
+  const setup = `${process.platform === "linux" ? "ONNXRUNTIME_NODE_INSTALL_CUDA=skip " : ""}npx -y project-agent-memory@${pamVersion()} setup`;
   const head = `PAM IS NOT SET UP: ${CONFIG_FILE} does not exist, so the memory tools cannot work this session. Do not call them.`;
   if (seed.clean(answers.STORE) === "local")
     return (

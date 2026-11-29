@@ -8,6 +8,8 @@ Runs via `npx` - no global install, no long-running service:
 npx -y project-agent-memory
 ```
 
+On Linux x64, set `ONNXRUNTIME_NODE_INSTALL_CUDA=skip` in the shell or in the MCP server's `env`. PAM embeds on the CPU, and without it `onnxruntime-node` tries to download a GPU add-on whose link is gone, so the install fails.
+
 You need a reachable Qdrant, or a Postgres/pgvector instance sitting behind a pREST instance. Everything else has a working default.
 
 ## Environment variables
