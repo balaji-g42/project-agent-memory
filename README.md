@@ -127,6 +127,13 @@ For a team, run PAM-server in front of pREST (the `pam-server` service in the sa
 - Client: `npx project-agent-memory setup --target pam-server --pam-server-url https://pam.example.com --pam-token <token>`. mem then forwards every call to PAM-server and holds no pREST key.
 - `code_graph` is open to every verified user on any project.
 - pREST lets only two users in: `admin` (migrate and the user, role and token tables) and `pam-server-app` (memory queries only). Table endpoints are closed.
+- Admin: set `PAM_ADMIN_USER` on pam-server to the admin's user name. Only that user may purge archives, delete other users' entries, and receive a kicked-off user's public memory.
+- Give and take (karma): each public entry earns 1 karma. After 3 private writes with no public share, the response carries `PAM_FORCED_SYNC` and the plugin hook asks the agent to run `/memory-sync`. Refusing the sync (reported by the hook in auto mode, or seen as the next hive read with the sync still pending) bans hive reads for 5 hours; 3 forced syncs in a row do the same. Bans double while earlier bans are active. A public entry lifts a minor ban.
+- Serious flags (secret upload, access to a project with no role, memory tampering) ban at once. High (20 karma) and Highest (100 karma) halve minor bans while no serious flag is active. Minor flags expire after 90 days, serious ones after 1 year.
+- Every response carries the user's standing: good, limited, very limited, at risk, or stranger. A fully private project cannot read other projects.
+- Kick-off after 3 bans: PAM-server moves the user's public entries to `PAM_ADMIN_USER`, revokes their tokens and roles, and answers every call with `hive disconnected`. `user add` re-adds them with no history.
+- A ban or kick-off never stops the agent: the refusal tells it to continue with its local MEMORY.md.
+- Personal memory: each user has a private project `personal-<user>` that only they and an admin can read. Its writes never count as private writes, and recall searches it right after the caller's own project.
 - Postgres: pREST logs in as the non-superuser `memory`. Init triggers block DROP, ALTER TABLE and TRUNCATE. The init script runs only on a new data directory. On an existing store, `memory` is still the superuser: create a new superuser, run `ALTER ROLE memory NOSUPERUSER`, then run the functions and event triggers from `stack/pgvector/init/01-guard.sh` once as the new superuser.
 
 Rotate `PREST_JWT_KEY` once every client uses PAM-server: write a new key to `secrets/prest_jwt_key.txt` (`openssl rand -hex 32`), then `docker compose up -d --force-recreate prest pam-server`. User tokens are signed with `PAM_SERVER_KEY` and stay valid.
