@@ -131,6 +131,18 @@ live('pam-server over HTTP', () => {
         expect((await call(admin.token, 'memory_delete', { project_name: PROJECT, ids: [id] })).status).toBe(200);
     }, 60000);
 
+    it('serves the UI page and shows the user only with a valid token', async () => {
+        const page = await fetch(`http://127.0.0.1:${PORT}/ui`);
+        expect(page.status).toBe(200);
+        expect(await page.text()).toContain('/ui/app.js');
+        const me = (token: string) => fetch(`http://127.0.0.1:${PORT}/ui/api/me`, { headers: token ? { Authorization: `Bearer ${token}` } : {} });
+        expect((await me('')).status).toBe(401);
+        expect((await me(alice.token.slice(0, -2) + 'xx')).status).toBe(401);
+        const ok = await me(alice.token);
+        expect(ok.status).toBe(200);
+        expect((await ok.json()).user).toBe('test-alice');
+    }, 60000);
+
     it('lists only the projects the caller has a role on', async () => {
         const listed = await call(bob.token, 'memory_admin', { project_name: PROJECT, op: 'list_projects' });
         expect(listed.status).toBe(200);

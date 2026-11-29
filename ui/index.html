@@ -1,0 +1,29 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>PAM</title>
+<link rel="stylesheet" href="/ui/app.css">
+<script type="module" src="/ui/app.js"></script>
+</head>
+<body>
+<header>
+  <h1>PAM</h1>
+  <span id="who" hidden></span>
+  <button id="logout" type="button" hidden>Sign out</button>
+</header>
+<main>
+  <form id="login" hidden>
+    <label for="token">PAM token</label>
+    <input id="token" type="password" autocomplete="off" required>
+    <button type="submit">Sign in</button>
+    <p id="error" role="alert"></p>
+  </form>
+  <section id="home" hidden>
+    <h2>Projects</h2>
+    <ul id="projects"></ul>
+  </section>
+</main>
+</body>
+</html>

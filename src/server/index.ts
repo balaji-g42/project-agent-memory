@@ -2,6 +2,7 @@
 
 import "dotenv/config";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
+import { readFile } from "node:fs/promises";
 import config from "../config.js";
 import { readableContext, userContext } from "../identity.js";
 import { PERSONAL_PREFIX, denied, parseGrants, personalProject, requiredAccess, roleFor, signUserToken, verifyUserToken, type Grant } from "./auth.js";
@@ -60,22 +61,18 @@ async function serve(port = config.PORT) {
 
     const http = createServer(async (req, res) => {
         try {
-            if (req.method !== "POST" || req.url !== "/call") return send(res, 404, "POST /call only");
-            const bearer = /^Bearer (\S+)$/.exec(req.headers.authorization ?? "")?.[1];
-            if (!bearer) return send(res, 401, "missing bearer token");
-            let claims: { sub: string; jti: string };
-            try {
-                claims = verifyUserToken(key, bearer);
-            } catch (error) {
-                return send(res, 401, `invalid token: ${(error as Error).message}`);
+            if (req.method === "GET" && req.url && UI_FILES[req.url]) return await sendUiFile(res, UI_FILES[req.url]);
+            if (req.method === "GET" && req.url === "/ui/api/me") {
+                const who = await authenticate(key, req, res);
+                if (!who) return;
+                res.writeHead(200, { "Content-Type": "application/json; charset=utf-8", "Cache-Control": "no-store" });
+                return res.end(JSON.stringify({ user: who.claims.sub, projects: who.grants }));
             }
+            if (req.method !== "POST" || req.url !== "/call") return send(res, 404, "POST /call only");
+            const who = await authenticate(key, req, res);
+            if (!who) return;
+            const { claims, karma, grants, personal } = who;
             const now = Date.now();
-            const karma = await loadKarma(claims.sub);
-            if (karma.kicked) return send(res, 401, `${DISCONNECTED_MESSAGE}. ${FALLBACK}`);
-            const grants = await grantsFor(claims.sub, claims.jti);
-            if (grants.length === 0) return send(res, 401, "token revoked or user has no roles");
-            const personal = personalProject(claims.sub);
-            grants.push({ project: personal, role: "rw" });
             const meter = () => [`PAM standing: ${standing(karma, now)}`];
             const persist = async () => {
                 await saveKarma(claims.sub, karma);
@@ -143,6 +140,42 @@ async function serve(port = config.PORT) {
     await new Promise<void>(resolve => http.listen(port, resolve));
     console.error(`pam-server listening on ${port}`);
     return http;
+}
+
+async function authenticate(key: string, req: IncomingMessage, res: ServerResponse) {
+    const bearer = /^Bearer (\S+)$/.exec(req.headers.authorization ?? "")?.[1];
+    if (!bearer) return void send(res, 401, "missing bearer token");
+    let claims: { sub: string; jti: string };
+    try {
+        claims = verifyUserToken(key, bearer);
+    } catch (error) {
+        return void send(res, 401, `invalid token: ${(error as Error).message}`);
+    }
+    const karma = await loadKarma(claims.sub);
+    if (karma.kicked) return void send(res, 401, `${DISCONNECTED_MESSAGE}. ${FALLBACK}`);
+    const grants = await grantsFor(claims.sub, claims.jti);
+    if (grants.length === 0) return void send(res, 401, "token revoked or user has no roles");
+    const personal = personalProject(claims.sub);
+    grants.push({ project: personal, role: "rw" });
+    return { claims, karma, grants, personal };
+}
+
+const UI_DIR = new URL("../../ui/", import.meta.url);
+const UI_FILES: Record<string, [string, string]> = {
+    "/ui": ["index.html", "text/html; charset=utf-8"],
+    "/ui/": ["index.html", "text/html; charset=utf-8"],
+    "/ui/app.js": ["app.js", "text/javascript; charset=utf-8"],
+    "/ui/app.css": ["app.css", "text/css; charset=utf-8"]
+};
+
+async function sendUiFile(res: ServerResponse, [name, type]: [string, string]): Promise<void> {
+    const body = await readFile(new URL(name, UI_DIR));
+    res.writeHead(200, {
+        "Content-Type": type,
+        "Content-Security-Policy": "default-src 'self'; frame-ancestors 'none'",
+        "X-Content-Type-Options": "nosniff"
+    });
+    res.end(body);
 }
 
 const personalReady = new Set<string>();
