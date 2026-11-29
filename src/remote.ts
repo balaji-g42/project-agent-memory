@@ -4,7 +4,7 @@ export function isRemote(): boolean {
     return Boolean(config.PAM_SERVER_URL);
 }
 
-export async function forward(tool: string, args: Record<string, unknown>): Promise<{ text: string; isError: boolean }> {
+export async function forward(tool: string, args: Record<string, unknown>): Promise<{ text: string; isError: boolean; notices: string[] }> {
     if (!config.PAM_TOKEN) throw new Error("PAM_TOKEN is not configured; ask the PAM-server operator for a token");
     let body = args;
     if (tool === "code_graph" && args.op === "index") {
@@ -20,5 +20,7 @@ export async function forward(tool: string, args: Record<string, unknown>): Prom
     });
     const text = await res.text();
     if (res.status !== 200 && res.status !== 422) throw new Error(`PAM-server ${res.status}: ${text}`);
-    return { text, isError: res.status === 422 };
+    let notices: string[] = [];
+    try { notices = JSON.parse(res.headers.get("x-pam-notice") ?? "[]"); } catch {}
+    return { text, isError: res.status === 422, notices: Array.isArray(notices) ? notices.map(String) : [] };
 }

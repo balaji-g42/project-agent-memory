@@ -172,9 +172,10 @@ RULES:
      pattern. Mistakes: a decisionLog entry now, and the rule as a systemPatterns entry.
   2. Focus changed: memory_context with active_context to patch it.
   3. Finding code: code_graph op=query (symbol, callers, callees) before Grep, Glob or Read.
-  4. This memory is primary. If it fails (HTTP 530, bank missing, tools unavailable): say so in
-     one line, write to the local auto-memory folder (~/.claude/projects/<project>/memory) only
-     then, and copy those entries into this memory once it is back.
+  4. This memory is primary. If it fails (HTTP 530, bank missing, tools unavailable, hive ban,
+     "hive disconnected"): say so in one line, never stop the task, use the local auto-memory
+     folder (~/.claude/projects/<project>/memory, MEMORY.md) only then, and copy those entries
+     into this memory once it is back.
   5. Repeated mistakes: memory_read the pattern first, update it with metadata repeated=true
      instead of duplicating, and check it before similar work.
   6. Other projects: only when the user asks about them (see skill).

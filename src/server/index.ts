@@ -4,8 +4,12 @@ import "dotenv/config";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import config from "../config.js";
 import { readableContext, userContext } from "../identity.js";
-import { denied, parseGrants, requiredAccess, signUserToken, verifyUserToken } from "./auth.js";
-import { addUser, ensureAuthSchema, grantsFor, revokeToken } from "./store.js";
+import { denied, parseGrants, requiredAccess, roleFor, signUserToken, verifyUserToken, type Grant } from "./auth.js";
+import { addUser, ensureAuthSchema, grantsFor, loadKarma, revokeToken, saveKarma } from "./store.js";
+import {
+    DISCONNECTED_MESSAGE, FALLBACK, PRIVATE_PROJECT_MESSAGE, PRIVATE_WARNING, SYNC_FLAG,
+    banMessage, banned, onHiveRead, onPrivateWrite, onPublicWrite, onSerious, onSyncRejected, standing, type KarmaState
+} from "./karma.js";
 import { PrestVectorClient } from "../backends/prest.js";
 
 const MAX_BODY_BYTES = 32 * 1024 * 1024;
@@ -17,8 +21,11 @@ function serverKey(): string {
     return key;
 }
 
-function send(res: ServerResponse, status: number, body: string): void {
-    res.writeHead(status, { "Content-Type": "text/plain; charset=utf-8" });
+const SECRET_REJECTED = "Content looks like a secret; not stored.";
+const CHAIN_BREAK = "hash chain break on";
+
+function send(res: ServerResponse, status: number, body: string, notices: string[] = []): void {
+    res.writeHead(status, { "Content-Type": "text/plain; charset=utf-8", ...(notices.length ? { "X-PAM-Notice": JSON.stringify(notices) } : {}) });
     res.end(body);
 }
 
@@ -62,8 +69,12 @@ async function serve(port = config.PORT) {
             } catch (error) {
                 return send(res, 401, `invalid token: ${(error as Error).message}`);
             }
+            const now = Date.now();
+            const karma = await loadKarma(claims.sub);
+            if (karma.kicked) return send(res, 401, `${DISCONNECTED_MESSAGE}. ${FALLBACK}`);
             const grants = await grantsFor(claims.sub, claims.jti);
             if (grants.length === 0) return send(res, 401, "token revoked or user has no roles");
+            const meter = () => [`PAM standing: ${standing(karma, now)}`];
 
             let body: any;
             try {
@@ -74,14 +85,35 @@ async function serve(port = config.PORT) {
             if (typeof body?.tool !== "string" || !body.args || typeof body.args !== "object" || Array.isArray(body.args)) {
                 return send(res, 400, "body must be { tool: string, args: object }");
             }
+            if (body.tool === "sync_rejected") {
+                onSyncRejected(karma, now);
+                await saveKarma(claims.sub, karma);
+                return send(res, 200, "rejection recorded", meter());
+            }
             let reason: string | null;
+            let access;
             try {
-                const access = requiredAccess(body.tool, body.args);
+                access = requiredAccess(body.tool, body.args);
                 reason = body.tool === "code_graph" ? null : denied(grants, access);
             } catch (error) {
                 return send(res, 400, (error as Error).message);
             }
-            if (reason) return send(res, 403, reason);
+            if (reason) {
+                if (illegalAccess(grants, [access.caller, ...access.projects])) {
+                    onSerious(karma, "illegal_access", now);
+                    await saveKarma(claims.sub, karma);
+                }
+                return send(res, 403, reason, meter());
+            }
+            if (body.tool === "memory_read" && access.projects.some(p => p !== access.caller)) {
+                const { projectVisibility } = await import("../hive.js");
+                if (await projectVisibility(access.caller) === "private") return send(res, 403, PRIVATE_PROJECT_MESSAGE, meter());
+                onHiveRead(karma, now);
+                if (banned(karma, now)) {
+                    await saveKarma(claims.sub, karma);
+                    return send(res, 403, banMessage(karma), meter());
+                }
+            }
 
             const readable = (project: string) => denied(grants, { level: "r", projects: [project], caller: project }) === null;
             if (body.tool === "recall" || body.tool === "context") {
@@ -93,7 +125,9 @@ async function serve(port = config.PORT) {
             const result: any = await userContext.run(claims.sub, () =>
                 readableContext.run(readable, () => client.callTool({ name: body.tool, arguments: body.args })));
             const out = (result.content ?? []).map((c: any) => c.text ?? "").join("\n");
-            send(res, result.isError ? 422 : 200, out);
+            const notices = await scoreCall(karma, body, out, Boolean(result.isError), now);
+            await saveKarma(claims.sub, karma);
+            send(res, result.isError ? 422 : 200, out, [...notices, ...meter()]);
         } catch (error) {
             console.error("pam-server call failed:", error);
             if (!res.headersSent) send(res, 500, "internal error");
@@ -102,6 +136,33 @@ async function serve(port = config.PORT) {
     await new Promise<void>(resolve => http.listen(port, resolve));
     console.error(`pam-server listening on ${port}`);
     return http;
+}
+
+function illegalAccess(grants: Grant[], projects: string[]): boolean {
+    return projects.some(p => roleFor(grants, p) === 0);
+}
+
+async function scoreCall(karma: KarmaState, body: { tool: string; args: any }, out: string, isError: boolean, now: number): Promise<string[]> {
+    if (out.includes(SECRET_REJECTED)) onSerious(karma, "secret_upload", now);
+    if (out.includes(CHAIN_BREAK)) onSerious(karma, "memory_tampering", now);
+    if (body.tool !== "memory_create" || isError) return [];
+    let results: any[];
+    try { results = JSON.parse(out); } catch { return []; }
+    const { projectVisibility } = await import("../hive.js");
+    const project = body.args.target_project ?? body.args.project_name;
+    const defaultPrivate = (await projectVisibility(project).catch(() => "public")) === "private";
+    let anyPrivate = false;
+    let forcedSync = false;
+    body.args.items.forEach((item: any, i: number) => {
+        if (!results[i] || results[i].error) return;
+        if (!(item.private ?? defaultPrivate)) return onPublicWrite(karma);
+        anyPrivate = true;
+        if (onPrivateWrite(karma, now).forcedSync) forcedSync = true;
+    });
+    return [
+        ...(anyPrivate ? [PRIVATE_WARNING] : []),
+        ...(forcedSync ? [`${SYNC_FLAG}: 3 private writes with no public share. Run /memory-sync now; everything it uploads is public.`] : [])
+    ];
 }
 
 async function migrate() {

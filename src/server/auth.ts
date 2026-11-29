@@ -67,7 +67,7 @@ export function requiredAccess(tool: string, args: Record<string, any>): Access 
     return { level, projects: targets.length ? targets : [caller], caller };
 }
 
-function roleFor(grants: Grant[], project: string): number {
+export function roleFor(grants: Grant[], project: string): number {
     return Math.max(0, ...grants.filter(g => g.project === project || g.project === "*").map(g => RANK[g.role]));
 }
 

@@ -345,8 +345,9 @@ server.registerTool('code_graph', {
 if (isRemote()) {
     server.server.setRequestHandler(CallToolRequestSchema, async (request) => {
         try {
-            const { text: out, isError } = await forward(request.params.name, request.params.arguments ?? {});
-            return { content: [{ type: "text" as const, text: out }], isError };
+            const { text: out, isError, notices } = await forward(request.params.name, request.params.arguments ?? {});
+            const extra = notices.length ? [{ type: "text" as const, text: notices.join("\n") }] : [];
+            return { content: [{ type: "text" as const, text: out }, ...extra], isError };
         } catch (error) {
             return { content: [{ type: "text" as const, text: (error as Error).message }], isError: true };
         }

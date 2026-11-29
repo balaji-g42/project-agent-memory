@@ -42,7 +42,9 @@ async function call(tool: string, json: string): Promise<string> {
     await client.connect(clientSide);
     const result: any = await client.callTool({ name: tool, arguments: JSON.parse(json) });
     await client.close();
-    const out = (result.content ?? []).map((c: any) => c.text ?? "").join("\n");
+    const [first, ...notices] = (result.content ?? []).map((c: any) => c.text ?? "");
+    const out = first ?? "";
+    for (const notice of notices) process.stderr.write(`${notice}\n`);
     if (result.isError) throw new Error(out);
     try { return JSON.stringify(JSON.parse(out)); } catch { return out; }
 }
