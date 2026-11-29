@@ -1,6 +1,7 @@
 import { client } from "./init.js";
 import config from "./config.js";
-import { canRead, currentUser, chainHash } from "./identity.js";
+import { cacheUtils } from "./cache.js";
+import { canRead, currentUser, chainHash, withChain } from "./identity.js";
 import {
     BANK_PREFIX,
     SCHEMA_VERSION,
@@ -332,4 +333,29 @@ export async function upgradeProjects(options: { dryRun?: boolean; privateProjec
         report.push({ project, visibility: target, change });
     }
     return report;
+}
+
+export async function transferPublicMemory(fromUser: string, toUser: string): Promise<number> {
+    const { collections } = await client.getCollections();
+    let moved = 0;
+    for (const name of collections.map((c: { name: string }) => c.name).filter((n: string) => n.startsWith(BANK_PREFIX))) {
+        const visibility = await projectVisibility(name.slice(BANK_PREFIX.length));
+        const owned = await scrollAll(name, { must: [{ key: "created_by_user", match: { value: fromUser } }] });
+        for (const point of owned.filter(p => isVisibleToForeign(p.payload, visibility))) {
+            const [current] = await client.retrieve(name, { ids: [point.id], with_payload: true, with_vector: true });
+            if (!current?.payload) continue;
+            const { previous: _superseded, ...base } = current.payload;
+            const payload = withChain({
+                ...base,
+                timestamp: new Date().toISOString(),
+                version: versionOf(current.payload) + 1,
+                written_by_user: toUser,
+                created_by_user: toUser
+            }, current.payload);
+            await client.upsert(name, { wait: true, points: [{ id: point.id, vector: current.vector as number[], payload }] });
+            moved++;
+        }
+        if (owned.length) cacheUtils.invalidateProjectCache(name.slice(BANK_PREFIX.length));
+    }
+    return moved;
 }

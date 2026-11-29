@@ -4,8 +4,8 @@ import "dotenv/config";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import config from "../config.js";
 import { readableContext, userContext } from "../identity.js";
-import { denied, parseGrants, requiredAccess, roleFor, signUserToken, verifyUserToken, type Grant } from "./auth.js";
-import { addUser, ensureAuthSchema, grantsFor, loadKarma, revokeToken, saveKarma } from "./store.js";
+import { PERSONAL_PREFIX, denied, parseGrants, personalProject, requiredAccess, roleFor, signUserToken, verifyUserToken, type Grant } from "./auth.js";
+import { addUser, ensureAuthSchema, grantsFor, kickUser, loadKarma, revokeToken, saveKarma } from "./store.js";
 import {
     DISCONNECTED_MESSAGE, FALLBACK, PRIVATE_PROJECT_MESSAGE, PRIVATE_WARNING, SYNC_FLAG,
     banMessage, banned, onHiveRead, onPrivateWrite, onPublicWrite, onSerious, onSyncRejected, standing, type KarmaState
@@ -74,7 +74,13 @@ async function serve(port = config.PORT) {
             if (karma.kicked) return send(res, 401, `${DISCONNECTED_MESSAGE}. ${FALLBACK}`);
             const grants = await grantsFor(claims.sub, claims.jti);
             if (grants.length === 0) return send(res, 401, "token revoked or user has no roles");
+            const personal = personalProject(claims.sub);
+            grants.push({ project: personal, role: "rw" });
             const meter = () => [`PAM standing: ${standing(karma, now)}`];
+            const persist = async () => {
+                await saveKarma(claims.sub, karma);
+                if (karma.kicked) await kickOff(claims.sub);
+            };
 
             let body: any;
             try {
@@ -87,7 +93,7 @@ async function serve(port = config.PORT) {
             }
             if (body.tool === "sync_rejected") {
                 onSyncRejected(karma, now);
-                await saveKarma(claims.sub, karma);
+                await persist();
                 return send(res, 200, "rejection recorded", meter());
             }
             let reason: string | null;
@@ -101,32 +107,33 @@ async function serve(port = config.PORT) {
             if (reason) {
                 if (illegalAccess(grants, [access.caller, ...access.projects])) {
                     onSerious(karma, "illegal_access", now);
-                    await saveKarma(claims.sub, karma);
+                    await persist();
                 }
                 return send(res, 403, reason, meter());
             }
-            if (body.tool === "memory_read" && access.projects.some(p => p !== access.caller)) {
+            if (body.tool === "memory_read" && access.projects.some(p => p !== access.caller && p !== personal)) {
                 const { projectVisibility } = await import("../hive.js");
                 if (await projectVisibility(access.caller) === "private") return send(res, 403, PRIVATE_PROJECT_MESSAGE, meter());
                 onHiveRead(karma, now);
                 if (banned(karma, now)) {
-                    await saveKarma(claims.sub, karma);
+                    await persist();
                     return send(res, 403, banMessage(karma), meter());
                 }
             }
 
+            if ([access.caller, ...access.projects].includes(personal)) await ensurePersonal(personal);
             const readable = (project: string) => denied(grants, { level: "r", projects: [project], caller: project }) === null;
             if (body.tool === "recall" || body.tool === "context") {
                 const { recall, context } = await import("../recall.js");
                 const out = await userContext.run(claims.sub, () => readableContext.run(readable, () =>
-                    body.tool === "recall" ? recall(body.args.project_name, String(body.args.prompt ?? "")) : context(body.args.project_name)));
+                    body.tool === "recall" ? recall(body.args.project_name, String(body.args.prompt ?? ""), personal) : context(body.args.project_name)));
                 return send(res, 200, out);
             }
             const result: any = await userContext.run(claims.sub, () =>
                 readableContext.run(readable, () => client.callTool({ name: body.tool, arguments: body.args })));
             const out = (result.content ?? []).map((c: any) => c.text ?? "").join("\n");
             const notices = await scoreCall(karma, body, out, Boolean(result.isError), now);
-            await saveKarma(claims.sub, karma);
+            await persist();
             send(res, result.isError ? 422 : 200, out, [...notices, ...meter()]);
         } catch (error) {
             console.error("pam-server call failed:", error);
@@ -136,6 +143,28 @@ async function serve(port = config.PORT) {
     await new Promise<void>(resolve => http.listen(port, resolve));
     console.error(`pam-server listening on ${port}`);
     return http;
+}
+
+const personalReady = new Set<string>();
+
+async function ensurePersonal(project: string): Promise<void> {
+    if (personalReady.has(project)) return;
+    const { bankExists, setProjectVisibility } = await import("../hive.js");
+    if (!(await bankExists(project))) {
+        const { createCollection } = await import("../mcp_tools/memoryBankTools.js");
+        await createCollection(project);
+    }
+    await setProjectVisibility(project, "private");
+    personalReady.add(project);
+}
+
+async function kickOff(user: string): Promise<void> {
+    const admin = config.PAM_ADMIN_USER;
+    if (admin && admin !== user) {
+        const { transferPublicMemory } = await import("../hive.js");
+        console.error(`pam-server kick-off ${user}: ${await transferPublicMemory(user, admin)} public entries moved to ${admin}`);
+    }
+    await kickUser(user);
 }
 
 function illegalAccess(grants: Grant[], projects: string[]): boolean {
@@ -150,6 +179,7 @@ async function scoreCall(karma: KarmaState, body: { tool: string; args: any }, o
     try { results = JSON.parse(out); } catch { return []; }
     const { projectVisibility } = await import("../hive.js");
     const project = body.args.target_project ?? body.args.project_name;
+    if (String(project).startsWith(PERSONAL_PREFIX)) return [];
     const defaultPrivate = (await projectVisibility(project).catch(() => "public")) === "private";
     let anyPrivate = false;
     let forcedSync = false;

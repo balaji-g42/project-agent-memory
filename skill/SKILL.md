@@ -195,7 +195,7 @@ echo '{"project_name":"my-app","items":[{"memory_type":"progress","content":"...
 
 Embeddings run in-process on ONNX by default - no external embedding service needed. See `MCP-CONFIG.md` for the environment variables, including `MEMORY_BACKEND` (`postgres` default - which talks to Postgres through pREST, needing `PREST_URL`/`PREST_JWT_KEY` - or `qdrant`), `VECTOR_DIM` (default 768), `EMBEDDING_PROVIDER`, and how to point the OpenAI-compatible provider at Ollama, LM Studio or vLLM.
 
-Shared hive: with `PAM_SERVER_URL` and `PAM_TOKEN` set (`npx project-agent-memory setup --target pam-server --pam-server-url <url> --pam-token <token>`), every tool call goes to the PAM-server, which checks your role and talks to pREST. The client then needs no `PREST_JWT_KEY`. `code_graph op=index` still parses the repo locally and sends the nodes.
+Shared hive: with `PAM_SERVER_URL` and `PAM_TOKEN` set (`npx project-agent-memory setup --target pam-server --pam-server-url <url> --pam-token <token>`), every tool call goes to the PAM-server, which checks your role and talks to pREST. The client then needs no `PREST_JWT_KEY`. `code_graph op=index` still parses the repo locally and sends the nodes. Each user also gets a private personal memory, `project_name: "personal-<user>"`: only you and the admin can read it, its writes never count toward a forced sync, and recall searches it right after your own project. Keep a clean copy of key decisions there in case the hive is poisoned.
 
 Changing `VECTOR_DIM` against an existing Qdrant collection recreates that collection and destroys its stored memories; the server warns on stderr when it does this. On Postgres the vector column width is fixed at schema creation, so a mismatch instead throws and changes nothing.
 

@@ -88,7 +88,7 @@ live('pam-server over HTTP', () => {
             headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
             body: JSON.stringify({ tool, args })
         });
-        return { status: res.status, text: await res.text() };
+        return { status: res.status, text: await res.text(), notice: res.headers.get('x-pam-notice') ?? '' };
     };
     let child: ChildProcess;
     let alice: { token: string; jti: string };
@@ -142,4 +142,43 @@ live('pam-server over HTTP', () => {
         execFileSync('node', [bin, 'token', 'revoke', alice.jti], { env });
         expect((await call(alice.token, 'memory_read', { project_name: PROJECT, queries: [{}] })).status).toBe(401);
     }, 60000);
+
+    it('kicks off after 3 bans, moves public memory to the admin, and re-adds with no history', async () => {
+        const carol = issue('test-carol', `${PROJECT}:rw`);
+        const created = await call(carol.token, 'memory_create', { project_name: PROJECT, items: [{ memory_type: 'progress', content: 'kick-off transfer entry' }] });
+        expect(created.status).toBe(200);
+        const id = JSON.parse(created.text)[0].id;
+        for (let i = 0; i < 3; i++) {
+            expect((await call(carol.token, 'memory_read', { project_name: 'pam-test-no-role', queries: [{}] })).status).toBe(403);
+        }
+        const cut = await call(carol.token, 'memory_read', { project_name: PROJECT, queries: [{}] });
+        expect(cut.status).toBe(401);
+        expect(cut.text).toMatch(/hive disconnected/);
+        const entries = JSON.parse((await call(admin.token, 'memory_read', { project_name: PROJECT, queries: [{ memory_type: 'progress' }] })).text);
+        expect(entries.find((e: any) => e.id === id)).toMatchObject({ created_by_user: 'test-admin', version: 2 });
+        const again = issue('test-carol', `${PROJECT}:rw`);
+        expect((await call(again.token, 'memory_read', { project_name: PROJECT, queries: [{}] })).status).toBe(200);
+        expect((await call(carol.token, 'memory_read', { project_name: PROJECT, queries: [{}] })).status).toBe(401);
+        await call(admin.token, 'memory_delete', { project_name: PROJECT, ids: [id] });
+    }, 120000);
+
+    it('gives each user a private personal memory: exempt from the private count, read by owner and admin, recalled after own project', async () => {
+        const dave = issue('test-dave', `${PROJECT}:rw`);
+        const erin = issue('test-erin', '*:r');
+        const personal = 'personal-test-dave';
+        const items = ['zebra lantern personal fallback one', 'zebra lantern personal fallback two', 'zebra lantern personal fallback three']
+            .map(content => ({ memory_type: 'progress', content }));
+        const written = await call(dave.token, 'memory_create', { project_name: personal, items });
+        expect(written.status).toBe(200);
+        expect(written.notice).not.toMatch(/PAM_FORCED_SYNC/);
+        expect((await call(erin.token, 'memory_read', { project_name: PROJECT, target_project: personal, queries: [{}] })).status).toBe(403);
+        const byAdmin = await call(admin.token, 'memory_read', { project_name: personal, queries: [{ memory_type: 'progress' }] });
+        expect(byAdmin.status).toBe(200);
+        expect(JSON.parse(byAdmin.text)).toHaveLength(3);
+        const recalled = await call(dave.token, 'recall', { project_name: PROJECT, prompt: 'zebra lantern personal fallback one' });
+        expect(recalled.status).toBe(200);
+        expect(recalled.text).toMatch(/zebra lantern personal fallback/);
+        expect(recalled.text).toMatch(/from personal-test-dave/);
+        await call(admin.token, 'memory_admin', { project_name: personal, op: 'delete_collection' });
+    }, 120000);
 });

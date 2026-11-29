@@ -35,6 +35,8 @@ const WRITES: Array<[string, string]> = [
         ON CONFLICT (user_name, project) DO UPDATE SET role = EXCLUDED.role`],
     ["add_token", `INSERT INTO pam_tokens (jti, user_name) VALUES ({{sqlVal "jti"}}, {{sqlVal "user"}})`],
     ["revoke_token", `UPDATE pam_tokens SET revoked_at = now() WHERE jti = {{sqlVal "jti"}} AND revoked_at IS NULL`],
+    ["revoke_user_tokens", `UPDATE pam_tokens SET revoked_at = now() WHERE user_name = {{sqlVal "user"}} AND revoked_at IS NULL`],
+    ["delete_roles", `DELETE FROM pam_roles WHERE user_name = {{sqlVal "user"}}`],
     ["karma_put", `INSERT INTO pam_karma (user_name, state) VALUES ({{sqlVal "user"}}, {{sqlVal "state"}}::jsonb)
         ON CONFLICT (user_name) DO UPDATE SET state = EXCLUDED.state, updated_at = now()`]
 ];
@@ -62,6 +64,13 @@ export async function addUser(user: string, grants: Grant[], jti: string): Promi
     await execWrite(LOCATION, "add_user", { user });
     for (const g of grants) await execWrite(LOCATION, "set_role", { user, project: g.project, role: g.role });
     await execWrite(LOCATION, "add_token", { jti, user });
+    await saveKarma(user, emptyState());
+}
+
+export async function kickUser(user: string): Promise<void> {
+    await execWrite(LOCATION, "revoke_user_tokens", { user });
+    await execWrite(LOCATION, "delete_roles", { user });
+    await saveKarma(user, { ...emptyState(), kicked: true });
 }
 
 export async function revokeToken(jti: string): Promise<boolean> {

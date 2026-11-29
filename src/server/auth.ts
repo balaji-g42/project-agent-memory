@@ -67,8 +67,15 @@ export function requiredAccess(tool: string, args: Record<string, any>): Access 
     return { level, projects: targets.length ? targets : [caller], caller };
 }
 
+export const PERSONAL_PREFIX = "personal-";
+
+export function personalProject(user: string): string {
+    return `${PERSONAL_PREFIX}${user}`;
+}
+
 export function roleFor(grants: Grant[], project: string): number {
-    return Math.max(0, ...grants.filter(g => g.project === project || g.project === "*").map(g => RANK[g.role]));
+    const personal = project.startsWith(PERSONAL_PREFIX);
+    return Math.max(0, ...grants.filter(g => g.project === project || (g.project === "*" && (!personal || g.role === "admin"))).map(g => RANK[g.role]));
 }
 
 export function denied(grants: Grant[], access: Access): string | null {
