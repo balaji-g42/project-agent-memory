@@ -46,7 +46,25 @@ interface PendingCall {
     type?: string;
     path: string[];
     exact: boolean;
+    receiver: "none" | "self" | "other";
+    recv?: string;
+    retOf?: string;
+    shadowed: boolean;
+    sup: boolean;
 }
+
+function callee(receiver: string): string | undefined {
+    const m = receiver.match(/^(\w+)\(/);
+    if (!m) return undefined;
+    let depth = 0;
+    for (let i = m[1].length; i < receiver.length; i++) {
+        if (receiver[i] === "(") depth++;
+        else if (receiver[i] === ")" && --depth === 0) return i === receiver.length - 1 ? m[1] : undefined;
+    }
+    return undefined;
+}
+
+const SELF_RECEIVERS = new Set(["this", "self", "$this", "cls", "static"]);
 
 let parserReady: Promise<void> | undefined;
 const loaded = new Map<string, { language: Language; query: Query }>();
@@ -151,10 +169,22 @@ export async function extractCodeGraph(root: string): Promise<{ nodes: GraphNode
     const edges: GraphEdge[] = [];
     const calls: PendingCall[] = [];
     const imports = new Map<string, Set<string>>();
+    const namespaces = new Map<string, Map<string, string>>();
+    const nestedIn = new Map<string, string>();
+    const baseNames = new Map<string, Set<string>>();
+    const heritage: { file: string; cls: string; base: string }[] = [];
+    const classIds = new Set<string>();
+    const repoNames = new Set([...fileSet].flatMap((f) => [...f.split("/").slice(0, -1), posix.basename(f, extname(f))]));
     const defsByFile = new Map<string, Map<string, string[]>>();
     const defsGlobal = new Map<string, Set<string>>();
     const methods = new Set<string>();
     const fieldTypes = new Map<string, string | null>();
+    const moduleTypes = new Map<string, Map<string, string | null>>();
+    const returnTypes = new Map<string, string>();
+    const setType = (map: Map<string, string | null>, key: string, type: string) => {
+        const known = map.get(key);
+        map.set(key, known === undefined || known === type ? type : null);
+    };
     parserReady ??= Parser.init();
     await parserReady;
     const parser = new Parser();
@@ -180,15 +210,69 @@ export async function extractCodeGraph(root: string): Promise<{ nodes: GraphNode
         const fileCalls = new Map<number, { node: Node; name: string; member: boolean; receiver?: string }>();
         const declTypes = new Map<string, string | null>();
         const decls: { name: string; type: string; pos: number }[] = [];
+        const fields: { name: string; type?: string; from?: string; pos: number }[] = [];
+        const rets: { type: string; pos: number }[] = [];
+        const callDecls = new Map<string, string | null>();
+        const fileNs = new Map<string, string>();
+        const params: { name: string; pos: number }[] = [];
+        const externals = new Set<string>();
 
         for (const match of query.matches(tree.rootNode)) {
             const cap = new Map(match.captures.map((c) => [c.name, c.node]));
             const declNode = cap.get("decl.name");
             const declType = cap.get("decl.type")?.text;
             if (declNode && declType) {
-                const known = declTypes.get(declNode.text);
-                declTypes.set(declNode.text, known === undefined || known === declType ? declType : null);
+                setType(declTypes, declNode.text, declType);
                 decls.push({ name: declNode.text, type: declType, pos: declNode.startIndex });
+                continue;
+            }
+            const retNode = cap.get("ret.name");
+            const retType = cap.get("ret.type")?.text;
+            if (retNode && retType) {
+                rets.push({ type: retType, pos: retNode.startIndex });
+                continue;
+            }
+            const dcallNode = cap.get("dcall.name");
+            const dcallFn = cap.get("dcall.fn")?.text;
+            if (dcallNode && dcallFn) {
+                setType(callDecls, dcallNode.text, dcallFn);
+                continue;
+            }
+            const fieldNode = cap.get("field.name");
+            if (fieldNode) {
+                fields.push({ name: fieldNode.text, type: cap.get("field.type")?.text, from: cap.get("field.from")?.text, pos: fieldNode.startIndex });
+                continue;
+            }
+            const baseClass = cap.get("base.class")?.text;
+            const baseName = cap.get("base.name")?.text;
+            if (baseClass && baseName) {
+                baseNames.set(baseClass, (baseNames.get(baseClass) ?? new Set()).add(baseName));
+                heritage.push({ file: rel, cls: baseClass, base: baseName });
+                continue;
+            }
+            const paramNode = cap.get("param");
+            if (paramNode) {
+                params.push({ name: paramNode.text, pos: paramNode.startIndex });
+                continue;
+            }
+            const extNode = cap.get("ext.name");
+            if (extNode) {
+                const from = cap.get("ext.from")?.text ?? "";
+                const joined = from.endsWith(".") ? from + extNode.text : `${from}.${extNode.text}`;
+                const local = resolveImport(spec.grammar, rel, from, fileSet, byStem) ?? (spec.grammar === "python" ? resolveImport(spec.grammar, rel, joined, fileSet, byStem) : undefined);
+                const top = from.split(/[./]/)[0];
+                if (!local && !from.startsWith(".") && !repoNames.has(top)) externals.add(extNode.text);
+                continue;
+            }
+            const nsNode = cap.get("ns.name");
+            if (nsNode) {
+                const from = cap.get("ns.from")?.text;
+                const raw = from === undefined ? cap.get("source")?.text ?? "" : from.endsWith(".") ? from + nsNode.text : `${from}.${nsNode.text}`;
+                const target = resolveImport(spec.grammar, rel, raw, fileSet, byStem);
+                if (target && target !== rel) {
+                    fileNs.set(nsNode.text, target);
+                    fileImports.add(target);
+                }
                 continue;
             }
             const name = cap.get("name")?.text;
@@ -241,12 +325,22 @@ export async function extractCodeGraph(root: string): Promise<{ nodes: GraphNode
             for (const s of scopes) if (s.start <= pos && pos < s.end && (!found || s.start >= found.start)) found = s;
             return found;
         };
+        const fileTypes = new Map<string, string | null>();
         for (const d of decls) {
             const owner = innermost(d.pos);
-            if (!owner || !CLASS_KINDS.has(owner.kind)) continue;
-            const key = `${owner.name}.${d.name}`;
-            const known = fieldTypes.get(key);
-            fieldTypes.set(key, known === undefined || known === d.type ? d.type : null);
+            if (!owner) setType(fileTypes, d.name, d.type);
+            else if (CLASS_KINDS.has(owner.kind)) setType(fieldTypes, `${owner.name}.${d.name}`, d.type);
+        }
+        moduleTypes.set(rel, fileTypes);
+        for (const r of rets) {
+            const def = innermost(r.pos);
+            if (def) returnTypes.set(def.id, r.type);
+        }
+        for (const f of fields) {
+            let owner = innermost(f.pos);
+            while (owner && !CLASS_KINDS.has(owner.kind)) owner = parents.get(owner);
+            const type = f.type ?? (f.from ? declTypes.get(f.from) ?? undefined : undefined);
+            if (owner && type) setType(fieldTypes, `${owner.name}.${f.name}`, type);
         }
 
         const defs = scopes.filter((s) => s.kind !== "container");
@@ -264,6 +358,9 @@ export async function extractCodeGraph(root: string): Promise<{ nodes: GraphNode
             });
             local.set(s.name, [...(local.get(s.name) ?? []), s.id]);
             if (s.kind === "method") methods.add(s.id);
+            if (CLASS_KINDS.has(s.kind)) classIds.add(s.id);
+            const parent = parents.get(s);
+            if (parent && (parent.kind === "function" || parent.kind === "method")) nestedIn.set(s.id, parent.id);
             defsGlobal.set(s.name, (defsGlobal.get(s.name) ?? new Set()).add(s.id));
         }
         for (const s of defs) {
@@ -279,30 +376,73 @@ export async function extractCodeGraph(root: string): Promise<{ nodes: GraphNode
                 if (s.start <= pos && pos < s.end && (!caller || s.start >= caller.start)) caller = s;
             }
             const declared = call.receiver ? declTypes.get(call.receiver) ?? undefined : undefined;
-            const asType = !declared && call.receiver && /^[A-Z]\w*$/.test(call.receiver) ? call.receiver : undefined;
+            const asType = declared ? undefined : call.receiver?.match(/^(?:new\s+)?([A-Z]\w*)(?:\([^()]*\))?$/)?.[1];
             const parts = call.receiver?.replace(/[!?]/g, "").split(".") ?? [];
             let cls = caller;
             while (cls && !CLASS_KINDS.has(cls.kind)) cls = parents.get(cls);
+            const sup = !!call.receiver && /^super(\(.*\))?$/.test(call.receiver);
+            const self = sup || (parts.length === 1 && SELF_RECEIVERS.has(parts[0]));
             const head = parts.length > 1 && parts.every((p) => /^\w+$/.test(p))
-                ? parts[0] === "this" || parts[0] === "self" ? cls?.name : declTypes.get(parts[0]) ?? undefined
+                ? SELF_RECEIVERS.has(parts[0]) ? cls?.name : declTypes.get(parts[0]) ?? undefined
                 : undefined;
             calls.push({
                 file: rel,
                 from: caller?.id ?? rel,
                 name: call.name,
                 member: call.member,
-                type: head ?? declared ?? asType,
+                type: self ? cls?.name : head ?? declared ?? asType,
                 path: head ? parts.slice(1) : [],
-                exact: !head && !!asType
+                exact: self || (!head && !!asType),
+                receiver: !call.receiver ? "none" : sup ? "other" : self ? "self" : "other",
+                sup,
+                recv: parts.length && parts.every((p) => /^\w+$/.test(p)) && !self && !head && !declared && !asType ? parts.join(".") : undefined,
+                retOf: declared || asType || head || self || !call.receiver ? undefined : callee(call.receiver) ?? callDecls.get(call.receiver) ?? undefined,
+                shadowed: !call.receiver && (externals.has(call.name) || params.some((p) => {
+                    const fn = innermost(p.pos);
+                    return p.name === call.name && !!fn && fn.start <= pos && pos < fn.end;
+                }))
             });
         }
 
         for (const target of fileImports) edges.push({ source: rel, target, relation: "imports" });
         imports.set(rel, fileImports);
+        namespaces.set(rel, fileNs);
         defsByFile.set(rel, local);
         tree.delete();
     }
     parser.delete();
+
+    const lineage = (type: string) => {
+        const out: string[] = [];
+        const queue = [type];
+        while (queue.length) {
+            const t = queue.shift()!;
+            if (out.includes(t)) continue;
+            out.push(t);
+            queue.push(...(baseNames.get(t) ?? []));
+        }
+        return out;
+    };
+    const owner = (id: string) => id.split("::")[1].split(".").slice(-2, -1)[0];
+    for (const h of heritage) {
+        const cls = (defsByFile.get(h.file)?.get(h.cls) ?? []).filter((id) => classIds.has(id));
+        const local = (defsByFile.get(h.file)?.get(h.base) ?? []).filter((id) => classIds.has(id));
+        const near = [...(imports.get(h.file) ?? [])].flatMap((f) => defsByFile.get(f)?.get(h.base) ?? []).filter((id) => classIds.has(id));
+        const all = [...(defsGlobal.get(h.base) ?? [])].filter((id) => classIds.has(id));
+        const base = local.length === 1 ? local[0] : !local.length && near.length === 1 ? near[0] : !local.length && !near.length && all.length === 1 ? all[0] : undefined;
+        if (cls.length === 1 && base) edges.push({ source: cls[0], target: base, relation: "extends" });
+    }
+    for (const id of methods) {
+        const name = id.split(".").pop()!;
+        const cls = owner(id);
+        if (!cls || !baseNames.has(cls)) continue;
+        for (const t of lineage(cls).slice(1)) {
+            const over = [...(defsGlobal.get(name) ?? [])].filter((m) => methods.has(m) && owner(m) === t);
+            if (!over.length) continue;
+            if (over.length === 1) edges.push({ source: id, target: over[0], relation: "overrides" });
+            break;
+        }
+    }
 
     for (const call of calls) {
         const pick = (ids: string[]) => {
@@ -310,19 +450,45 @@ export async function extractCodeGraph(root: string): Promise<{ nodes: GraphNode
             const plain = call.member ? [] : ids.filter((id) => !methods.has(id));
             return plain.length === 1 ? plain[0] : undefined;
         };
-        const notSelf = (ids: Iterable<string>) => [...ids].filter((id) => id !== call.from);
+        if (call.shadowed) continue;
+        const notSelf = (ids: Iterable<string>) => {
+            const visible = [...ids].filter((id) => {
+                const p = nestedIn.get(id);
+                return id !== call.from && (!p || call.from === p || call.from.startsWith(`${p}.`));
+            });
+            const inner = visible.filter((id) => nestedIn.has(id));
+            return inner.length ? inner : visible;
+        };
         const same = notSelf(defsByFile.get(call.file)?.get(call.name) ?? []);
         const imported = notSelf([...(imports.get(call.file) ?? [])].flatMap((f) => defsByFile.get(f)?.get(call.name) ?? []));
-        const owner = (id: string) => id.split("::")[1].split(".").slice(-2, -1)[0];
-        let type = call.type;
-        for (const field of call.path) type = type ? fieldTypes.get(`${type}.${field}`) ?? undefined : undefined;
-        if (type) {
-            const typed = notSelf(defsGlobal.get(call.name) ?? []).filter((id) => owner(id) === type);
-            const near = typed.filter((id) => [call.file, ...(imports.get(call.file) ?? [])].includes(id.split("::")[0]));
-            const target = typed.length === 1 ? typed[0] : near.length === 1 ? near[0] : undefined;
-            if (target) edges.push({ source: call.from, target, relation: "calls", confidence: call.exact ? "EXTRACTED" : "INFERRED" });
+        const nsFile = call.recv ? namespaces.get(call.file)?.get(call.recv) : undefined;
+        if (nsFile) {
+            const ids = notSelf(defsByFile.get(nsFile)?.get(call.name) ?? []).filter((id) => !methods.has(id));
+            if (ids.length === 1) edges.push({ source: call.from, target: ids[0], relation: "calls", confidence: "EXTRACTED" });
             continue;
         }
+        const importedTypes = call.recv ? new Set([...(imports.get(call.file) ?? [])].map((f) => moduleTypes.get(f)?.get(call.recv!)).filter((t) => t !== undefined)) : new Set<string | null>();
+        let type = call.type ?? (importedTypes.size === 1 ? [...importedTypes][0] ?? undefined : undefined);
+        if (!type && call.retOf) {
+            const fn = (ids: string[]) => ids.filter((id) => !methods.has(id));
+            const local = fn(defsByFile.get(call.file)?.get(call.retOf) ?? []);
+            const near = fn([...(imports.get(call.file) ?? [])].flatMap((f) => defsByFile.get(f)?.get(call.retOf!) ?? []));
+            const id = local.length === 1 ? local[0] : !local.length && near.length === 1 ? near[0] : undefined;
+            type = id ? returnTypes.get(id) : undefined;
+        }
+        for (const field of call.path) type = type ? fieldTypes.get(`${type}.${field}`) ?? undefined : undefined;
+        if (type) {
+            let target: string | undefined;
+            for (const t of lineage(type).slice(call.sup ? 1 : 0)) {
+                const typed = notSelf(defsGlobal.get(call.name) ?? []).filter((id) => owner(id) === t);
+                const near = typed.filter((id) => [call.file, ...(imports.get(call.file) ?? [])].includes(id.split("::")[0]));
+                target = typed.length === 1 ? typed[0] : near.length === 1 ? near[0] : undefined;
+                if (typed.length) break;
+            }
+            if (target) edges.push({ source: call.from, target, relation: "calls", confidence: call.exact ? "EXTRACTED" : "INFERRED" });
+            if (target || call.receiver !== "self") continue;
+        }
+        if (call.receiver === "other") continue;
         const global = notSelf(defsGlobal.get(call.name) ?? []).filter((id) => (call.member ? !owner(id) : !methods.has(id)));
         const target = same.length ? pick(same) : imported.length ? pick(imported) : pick(global);
         const confidence = same.length || imported.length ? "EXTRACTED" : "INFERRED";

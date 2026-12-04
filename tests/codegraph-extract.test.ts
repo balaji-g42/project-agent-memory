@@ -17,7 +17,10 @@ const EXPECTED_IMPORTS = [
     "x.c -> h.h",
     "x.cpp -> h.h",
     "ui.tsx -> b.ts",
-    "ui.tsx -> src/lib/u.ts"
+    "ui.tsx -> src/lib/u.ts",
+    "v2.ts -> v1.ts",
+    "ns.py -> pkg/mod.py",
+    "v3.ts -> v1.ts"
 ];
 
 const EXPECTED_CALLS = [
@@ -45,6 +48,46 @@ const EXPECTED_CALLS = [
     "x.cpp::C.m -> x.cpp::C.n EXTRACTED",
     "x.cpp::C.m -> x.cpp::free_fn EXTRACTED",
     "x.cpp::T.go -> x.cpp::free_fn EXTRACTED",
+    "h.py::H.fill -> h.py::H.hover EXTRACTED",
+    "h.py::Healer.__init__ -> h.py::Store EXTRACTED",
+    "h.py::Healer.by_ctor -> h.py::Store.find INFERRED",
+    "h.py::Healer.by_local -> h.py::Store EXTRACTED",
+    "h.py::Healer.by_local -> h.py::Store.find INFERRED",
+    "h.py::Healer.by_param -> h.py::Store.find INFERRED",
+    "v1.ts -> v1.ts::Box EXTRACTED",
+    "v2.ts::Holder.first -> v1.ts::Box.open INFERRED",
+    "v2.ts::generic -> v1.ts::Gen.run INFERRED",
+    "v2.ts::use -> v1.ts::Box.open INFERRED",
+    "h.py::by_ret -> h.py::Store.find INFERRED",
+    "h.py::by_ret -> h.py::Store.find INFERRED",
+    "h.py::by_ret -> h.py::make_store EXTRACTED",
+    "h.py::by_ret -> h.py::make_store EXTRACTED",
+    "h.py::make_store -> h.py::Store EXTRACTED",
+    "v1.ts::loadGen -> v1.ts::Gen EXTRACTED",
+    "v1.ts::makeBox -> v1.ts::Box EXTRACTED",
+    "v2.ts::byRet -> v1.ts::Box.open INFERRED",
+    "v2.ts::byRet -> v1.ts::Gen.run INFERRED",
+    "v2.ts::byRet -> v1.ts::loadGen EXTRACTED",
+    "v2.ts::byRet -> v1.ts::makeBox EXTRACTED",
+    "ns.py::via_ns -> pkg/mod.py::util EXTRACTED",
+    "ns.py::via_ns -> pkg/mod.py::util EXTRACTED",
+    "v3.ts::viaNs -> v1.ts::loadGen EXTRACTED",
+    "v3.ts::viaNs -> v1.ts::makeBox EXTRACTED",
+    "h.py::by_ctx -> h.py::Store EXTRACTED",
+    "h.py::by_ctx -> h.py::Store.find INFERRED",
+    "ns.py::via_dotted -> pkg/mod.py::util EXTRACTED",
+    "v3.ts::byCtx -> v1.ts::Box EXTRACTED",
+    "v3.ts::byCtx -> v1.ts::Box.open INFERRED",
+    "b8.py::other -> b8.py::helper EXTRACTED",
+    "b8.py::outer -> b8.py::outer.helper EXTRACTED",
+    "b8.py::in_repo -> pkg/mod.py::util INFERRED",
+    "inh.py::Child.__init__ -> inh.py::Base.__init__ EXTRACTED",
+    "inh.py::Child.over -> inh.py::Base.over EXTRACTED",
+    "inh.py::Child.over -> inh.py::Base.shared EXTRACTED",
+    "inh.py::use -> inh.py::Base.shared INFERRED",
+    "inh.ts::BaseShape.describe -> inh.ts::BaseShape.area EXTRACTED",
+    "inh.ts::Square.run -> inh.ts::BaseShape.describe EXTRACTED",
+    "inh.ts::Square.run -> inh.ts::BaseShape.describe EXTRACTED",
     "k.py::K.go -> pkg/mod.py::util EXTRACTED",
     "k.py::K.go -> k.py::K.go2 EXTRACTED",
     "m.js::main -> n.js::run EXTRACTED",
@@ -76,7 +119,7 @@ async function summarize(root: string) {
             .filter((e) => e.relation === relation)
             .map((e) => `${e.source} -> ${e.target}${e.confidence ? ` ${e.confidence}` : ""}`)
             .sort();
-    return { graph, imports: edges("imports"), calls: edges("calls"), contains: edges("contains") };
+    return { graph, imports: edges("imports"), calls: edges("calls"), contains: edges("contains"), extends: edges("extends"), overrides: edges("overrides") };
 }
 
 describe("extractCodeGraph", () => {
@@ -84,6 +127,12 @@ describe("extractCodeGraph", () => {
         const { imports, calls } = await summarize(FIXTURE);
         expect(imports).toEqual([...EXPECTED_IMPORTS].sort());
         expect(calls).toEqual([...EXPECTED_CALLS].sort());
+    });
+
+    it("emits extends and overrides edges for Python and TypeScript classes", async () => {
+        const { extends: ext, overrides } = await summarize(FIXTURE);
+        expect(ext).toEqual(["inh.py::Child -> inh.py::Base", "inh.ts::BaseShape -> inh.ts::Shape", "inh.ts::Square -> inh.ts::BaseShape"]);
+        expect(overrides).toEqual(["inh.py::Child.__init__ -> inh.py::Base.__init__", "inh.py::Child.over -> inh.py::Base.over", "inh.ts::Square.area -> inh.ts::BaseShape.area"]);
     });
 
     it("does not guess a member call's target in a class the caller never names", async () => {
