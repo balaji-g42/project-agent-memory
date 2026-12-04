@@ -1,0 +1,142 @@
+name: pam-bench
+
+services:
+  postgres:
+    image: pgvector/pgvector:0.8.7-pg17
+    restart: "no"
+    command:
+      - postgres
+      - -c
+      - autovacuum_naptime=30s
+      - -c
+      - autovacuum_vacuum_scale_factor=0.05
+      - -c
+      - autovacuum_vacuum_insert_scale_factor=0.05
+      - -c
+      - autovacuum_analyze_scale_factor=0.02
+      - -c
+      - shared_buffers=1GB
+      - -c
+      - max_wal_size=4GB
+      - -c
+      - synchronous_commit=off
+    environment:
+      - POSTGRES_DB=memory
+      - POSTGRES_USER=postgres
+      - POSTGRES_PASSWORD_FILE=/run/secrets/postgres_password
+    volumes:
+      - ./postgres_data:/var/lib/postgresql/data
+      - ${PAM_REPO:?set PAM_REPO to the project-agent-memory checkout}/stack/pgvector/init:/docker-entrypoint-initdb.d:ro
+    secrets:
+      - postgres_password
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U memory -d memory"]
+      interval: 15s
+      timeout: 5s
+      retries: 3
+      start_period: 30s
+    mem_reservation: 512m
+    pids_limit: 200
+
+  prest:
+    image: prest/prest:v2.6.0
+    restart: "no"
+    entrypoint: ["/bin/sh", "-c"]
+    command:
+      - >
+        export PREST_PG_PASS="$$(cat /run/secrets/postgres_password)";
+        export PREST_JWT_KEY="$$(cat /run/secrets/prest_jwt_key)";
+        exec /app/entrypoint.sh
+    environment:
+      - PREST_HTTP_PORT=3000
+      - PREST_PG_HOST=postgres
+      - PREST_PG_PORT=5432
+      - PREST_PG_USER=memory
+      - PREST_PG_DATABASE=memory
+      - PREST_PG_SSL_MODE=disable
+      - PREST_JWT_DEFAULT=true
+      - PREST_JWT_ALGO=HS256
+      - PREST_AUTH_ENABLED=true
+      - PREST_QUERIES_STORAGE=database
+      - PREST_QUERIES_REGISTER_ENABLED=true
+      - PREST_QUERIES_REGISTER_ADMINS=admin
+      - PREST_QUERIES_LOCATION=/app/queries
+      - PREST_ACCESS_RESTRICT=true
+      - PREST_QUERIES_RESTRICT=true
+      - 'PREST_CONFIG_JSON={"queries":{"users":[{"name":"admin","scripts":[{"location":"auth","name":"*","permissions":["read","write"]}]},{"name":"pam-server-app","scripts":[{"location":"memory","name":"*","permissions":["read","write"]}]}]}}'
+      - PREST_DEBUG=false
+    volumes:
+      - ./prest_queries:/app/queries
+    secrets:
+      - postgres_password
+      - prest_jwt_key
+    depends_on:
+      postgres:
+        condition: service_healthy
+    mem_reservation: 256m
+    pids_limit: 100
+
+  pam-server:
+    build:
+      context: ${PAM_REPO}
+      args:
+        PAM_BENCH: "true"
+    image: pam-server:bench
+    restart: "no"
+    entrypoint: ["/bin/sh", "-c"]
+    command:
+      - >
+        export PREST_JWT_KEY="$$(cat /run/secrets/prest_jwt_key)";
+        export PAM_SERVER_KEY="$$(cat /run/secrets/pam_server_key)";
+        exec node dist/server/index.js serve --skip-migrate
+    environment:
+      - MEMORY_BACKEND=postgres
+      - PREST_URL=http://prest:3000
+      - PREST_DATABASE=memory
+      - PORT=8000
+      - VECTOR_DIM=768
+      - EMBEDDING_PROVIDER=openai
+      - OPENAI_BASE_URL=http://tei:80/v1
+      - AUTO_CREATE_COLLECTIONS=true
+    deploy:
+      replicas: 3
+    secrets:
+      - prest_jwt_key
+      - pam_server_key
+    depends_on:
+      - prest
+      - tei
+    mem_reservation: 512m
+    pids_limit: 100
+
+  tei:
+    image: ghcr.io/huggingface/text-embeddings-inference:86-1.10
+    restart: unless-stopped
+    command: ["--model-id", "nomic-ai/nomic-embed-text-v1.5", "--max-batch-tokens", "4096", "--max-concurrent-requests", "64"]
+    volumes:
+      - ./tei_data:/data
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              count: all
+              capabilities: [gpu]
+
+  nginx:
+    image: nginx:alpine
+    restart: "no"
+    ports:
+      - "127.0.0.1:18000:80"
+    volumes:
+      - ./nginx.conf:/etc/nginx/conf.d/default.conf:ro
+    depends_on:
+      - pam-server
+
+secrets:
+  postgres_password:
+    file: ./secrets/postgres_password.txt
+  prest_jwt_key:
+    file: ./secrets/prest_jwt_key.txt
+  pam_server_key:
+    file: ./secrets/pam_server_key.txt

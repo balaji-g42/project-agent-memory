@@ -269,6 +269,20 @@ Source vectors of any dimension are supported: if the Qdrant collection's vector
 
 Nothing to run. On start the server adds a public settings point to every existing project; entries are not rewritten, and entries without a `visibility` flag inherit the project default (public). Existing memory therefore becomes visible to other projects: review old entries for anything sensitive and mark it `private` before upgrading, or run `project-agent-memory-cli upgrade --all --private a,b` to make chosen projects private first.
 
+## Benchmarks (preliminary)
+
+PAM-server with nomic-embed-text-v1.5 embeddings, top 20 memories per question, and gpt-4.1-mini answering. These are first runs of the current retrieval (plain vector search). Setup, configs and scripts to reproduce them are in [bench/](bench/README.md).
+
+| Benchmark | PAM | Published reference | Judge |
+|---|---|---|---|
+| LoCoMo (1,540 questions) | 75.1% | RAG 86.17, True Memory Pro 93.0 ([arXiv 2605.04897](https://arxiv.org/abs/2605.04897), Table 1) | gpt-4o-2024-08-06, our prompt |
+| LongMemEval_S (500 questions) | 84.2% | RAG 87.0, True Memory Pro 87.8 ([arXiv 2605.04897](https://arxiv.org/abs/2605.04897)) | gpt-4o-2024-08-06, official scorer |
+| BEAM 100K (400 questions) | 42.3 | RAG 26.9 to 32.3, LIGHT 29.4 to 35.8 ([arXiv 2510.27246](https://arxiv.org/abs/2510.27246), Table 1) | gpt-4.1-mini, official scorer |
+
+- The references are not like for like. The True Memory paper uses top 100, 200-token answers and a gpt-4o-mini judge with a 3-run majority. The BEAM paper uses top 5, bge-small embeddings and weaker answer models (Qwen 2.5, Llama Maverick, Gemini 2 Flash, GPT-4.1-nano).
+- LoCoMo by category: multi-hop 65.6, temporal 73.8, open-domain 51.0, single-hop 81.6. LongMemEval by type: single-session assistant 100, single-session user 96.9, knowledge update 93.1, abstention 86.7, preference 86.7, temporal 76.4, multi-session 71.9.
+- BEAM by ability: preference following 69.4, instruction following 58.1, information extraction 55.4, abstention 55.0, multi-session reasoning 46.9, knowledge update 45.0, temporal reasoning 30.0, summarization 28.1, event ordering 20.4, contradiction resolution 14.4.
+
 ## Testing
 
 Interactive:

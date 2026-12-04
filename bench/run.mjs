@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// LoCoMo and LongMemEval on PAM: load each conversation into its own project through PAM-server, retrieve per question, answer through LiteLLM. LoCoMo is judged here; LongMemEval writes hypotheses for the official evaluate_qa.py.
+// LoCoMo, LongMemEval and BEAM on PAM: load each conversation into its own project through PAM-server, retrieve per question, answer through LiteLLM. LoCoMo is judged here; LongMemEval writes hypotheses for the official evaluate_qa.py.
 import fs from "node:fs";
 import { parseArgs } from "node:util";
 
@@ -20,7 +20,7 @@ const { values: a } = parseArgs({
 const env = (name) => process.env[name] ?? (process.env[`${name}_FILE`] ? fs.readFileSync(process.env[`${name}_FILE`], "utf8").trim() : undefined);
 const PAM_URL = env("PAM_URL"), PAM_TOKEN = env("PAM_TOKEN"), LLM_URL = env("LLM_URL"), LLM_KEY = env("LLM_KEY");
 if (!a.data || !a.out || !PAM_URL || !PAM_TOKEN || !LLM_URL || !LLM_KEY) {
-    console.error("usage: PAM_URL PAM_TOKEN[_FILE] LLM_URL LLM_KEY[_FILE] node bench/run.mjs [--format locomo|longmemeval] --data file.json --out results.jsonl [--convs 0,1|all] [--every N] [--limit N] [--k 20] [--reader m] [--judge m]");
+    console.error("usage: PAM_URL PAM_TOKEN[_FILE] LLM_URL LLM_KEY[_FILE] node bench/run.mjs [--format locomo|longmemeval|beam] --data file.json|chats/<size> --out results.jsonl|dir [--convs 0,1|all] [--every N] [--limit N] [--k 20] [--reader m] [--judge m]");
     process.exit(2);
 }
 
@@ -137,8 +137,63 @@ Reply with JSON only: {"label": "CORRECT"} or {"label": "WRONG"}`;
 const lmePrompt = (memories, date, q) =>
     `I will give you several history chats between you and a user. Please answer the question based on the relevant chat history. Answer the question step by step: first extract all the relevant information, and then reason over the information to get the answer.\n\n\nHistory Chats:\n\n${memories.join("\n\n")}\n\nCurrent Date: ${date}\nQuestion: ${q}\nAnswer (step by step):`;
 
-const data = JSON.parse(fs.readFileSync(a.data, "utf8"));
+const beamPrompt = (context, q) => `
+You are an assistant that MUST answer questions using ONLY the information provided in the context below.
+
+STRICT INSTRUCTIONS:
+1. Answer ONLY based on the provided context
+2. Do NOT use your internal knowledge
+
+CONTEXT:
+${context}
+
+QUESTION:
+${q}
+
+ANSWER REQUIREMENTS:
+- Be direct and concise
+- Only output the answer to the question without any explanation
+
+RESPONSE:
+`;
+
 const limit = Number(a.limit), k = Number(a.k), every = Number(a.every);
+
+if (a.format === "beam") {
+    const size = a.data.replace(/\/+$/, "").split("/").pop();
+    const convs = a.convs === "all" ? fs.readdirSync(a.data).filter((d) => /^\d+$/.test(d)).sort((x, y) => x - y) : a.convs.split(",");
+    for (const n of convs) {
+        const file = `${a.out}/${n}/pam.json`;
+        if (fs.existsSync(file)) continue;
+        const project = `bench-beam-${size}-${n}`;
+        const sessions = JSON.parse(fs.readFileSync(`${a.data}/${n}/chat.json`, "utf8")).map((b, bi) => {
+            let anchor = b.time_anchor;
+            return { id: bi + 1, turns: b.turns.flatMap((turn, ti) => turn.map((m, mi) => {
+                anchor = m.time_anchor ?? anchor;
+                return { dia_id: `${bi + 1}:${ti}:${mi}`, content: `[${anchor}] ${m.role}: ${m.content}` };
+            })) };
+        });
+        const { count: added, skipped } = await ingest(project, sessions);
+        console.error(`${project}: ${added ? `loaded ${added} missing turns` : "already loaded"}${skipped ? `, skipped ${skipped} as secret` : ""}`);
+        const pos = (h) => String(h.metadata?.dia_id ?? "").split(":").map(Number);
+        const byPos = (p, q) => { const x = pos(p), y = pos(q); return x[0] - y[0] || x[1] - y[1] || x[2] - y[2]; };
+        const result = {};
+        for (const [ability, questions] of Object.entries(JSON.parse(fs.readFileSync(`${a.data}/${n}/probing_questions/probing_questions.json`, "utf8")))) {
+            result[ability] = [];
+            for (const x of questions) {
+                const hits = await pam("memory_read", { project_name: project, queries: [{ query_text: x.question, memory_type: "customData", limit: k }] });
+                const answer = await chat(a.reader, beamPrompt([...hits].sort(byPos).map((h) => h.content).join("\n\n"), x.question));
+                result[ability].push({ ...x, llm_response: answer.text, reader_usage: answer.usage });
+                console.error(`${size}/${n} ${ability} | ${x.question.slice(0, 100)} -> ${answer.text.slice(0, 160)}`);
+            }
+        }
+        fs.mkdirSync(`${a.out}/${n}`, { recursive: true });
+        fs.writeFileSync(file, JSON.stringify(result, null, 4));
+    }
+    process.exit(0);
+}
+
+const data = JSON.parse(fs.readFileSync(a.data, "utf8"));
 const out = fs.createWriteStream(a.out, { flags: "a" });
 const totals = {};
 
