@@ -194,3 +194,18 @@ live('pam-server over HTTP', () => {
         await call(admin.token, 'memory_admin', { project_name: personal, op: 'delete_collection' });
     }, 120000);
 });
+
+describe('pam-server serve --skip-migrate', () => {
+    const bin = path.resolve('dist', 'server', 'index.js');
+    const env = { ...process.env, MEMORY_BACKEND: 'postgres', PREST_URL: 'http://127.0.0.1:9', PORT: '18788', PAM_SERVER_KEY: KEY };
+    const start = (args: string[]) => new Promise<string>(resolve => {
+        const child = spawn('node', [bin, ...args], { env, stdio: ['ignore', 'ignore', 'pipe'] });
+        child.stderr!.on('data', chunk => { if (String(chunk).includes('listening')) { child.kill(); resolve('listening'); } });
+        child.on('exit', code => resolve(`exit ${code}`));
+    });
+
+    it('starts without touching the database only when asked to', async () => {
+        expect(await start(['serve', '--skip-migrate'])).toBe('listening');
+        expect(await start(['serve'])).not.toBe('listening');
+    }, 60000);
+});

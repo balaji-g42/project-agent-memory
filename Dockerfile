@@ -12,6 +12,8 @@ ENV NODE_ENV=production MEMORY_BACKEND=postgres PORT=8000 ONNX_MODEL_CACHE_DIR=/
 COPY package.json package-lock.json ./
 RUN npm ci --omit=dev && npm cache clean --force
 COPY --from=build /app/dist ./dist
+ARG PAM_BENCH=false
+RUN if [ "$PAM_BENCH" = "true" ]; then echo '{"bans":false,"secretScan":false}' > dist/build-flags.json; fi
 COPY ui ./ui
 RUN mkdir -p /models && chown node:node /models
 USER node

@@ -1,5 +1,6 @@
 import { client } from "./init.js";
 import config from "./config.js";
+import { buildFlags } from "./buildFlags.js";
 import { cacheUtils } from "./cache.js";
 import { canRead, currentUser, chainHash, withChain } from "./identity.js";
 import {
@@ -47,6 +48,7 @@ export async function looksSecret(text: string): Promise<boolean> {
 }
 
 export async function assertNoSecret(...values: unknown[]): Promise<void> {
+    if (!buildFlags.secretScan) return;
     for (const value of values) {
         const text = typeof value === "string" ? value : JSON.stringify(value ?? "");
         if (await looksSecret(text)) throw new Error("Content looks like a secret; not stored. Keep secrets in a vault, not memory.");

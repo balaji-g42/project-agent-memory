@@ -4,17 +4,18 @@ import "dotenv/config";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import { readFile } from "node:fs/promises";
 import config from "../config.js";
+import { buildFlags } from "../buildFlags.js";
 import { readableContext, userContext } from "../identity.js";
 import { PERSONAL_PREFIX, denied, parseGrants, personalProject, requiredAccess, roleFor, signUserToken, verifyUserToken, type Grant } from "./auth.js";
 import { addUser, ensureAuthSchema, grantsFor, kickUser, loadKarma, revokeToken, saveKarma } from "./store.js";
 import {
     DISCONNECTED_MESSAGE, FALLBACK, PRIVATE_PROJECT_MESSAGE, PRIVATE_WARNING, SYNC_FLAG,
-    banMessage, banned, onHiveRead, onPrivateWrite, onPublicWrite, onSerious, onSyncRejected, standing, type KarmaState
+    banMessage, banned, onHiveRead, onPrivateWrite, onPublicWrite, onSerious, onSyncRejected, setBans, standing, type KarmaState
 } from "./karma.js";
 import { PrestVectorClient } from "../backends/prest.js";
 
 const MAX_BODY_BYTES = 32 * 1024 * 1024;
-const USAGE = "Usage: pam-server [serve]\n       pam-server migrate\n       pam-server user add <name> --projects a:rw,b:r,*:r\n       pam-server token revoke <jti>";
+const USAGE = "Usage: pam-server [serve [--skip-migrate]]\n       pam-server migrate\n       pam-server user add <name> --projects a:rw,b:r,*:r\n       pam-server token revoke <jti>";
 
 function serverKey(): string {
     const key = process.env.PAM_SERVER_KEY ?? "";
@@ -53,10 +54,12 @@ async function connectTools() {
     return client;
 }
 
-async function serve(port = config.PORT) {
+async function serve(skipMigrate = false, port = config.PORT) {
     const key = serverKey();
     if (config.MEMORY_BACKEND !== "postgres") throw new Error("pam-server needs MEMORY_BACKEND=postgres");
-    await migrate();
+    setBans(buildFlags.bans);
+    if (!buildFlags.bans || !buildFlags.secretScan) console.error(`pam-server benchmark build: bans ${buildFlags.bans ? "on" : "off"}, secret scan ${buildFlags.secretScan ? "on" : "off"}`);
+    if (!skipMigrate) await migrate();
     const client = await connectTools();
 
     const http = createServer(async (req, res) => {
@@ -137,6 +140,8 @@ async function serve(port = config.PORT) {
             if (!res.headersSent) send(res, 500, "internal error");
         }
     });
+    http.keepAliveTimeout = 65_000;
+    http.headersTimeout = 66_000;
     await new Promise<void>(resolve => http.listen(port, resolve));
     console.error(`pam-server listening on ${port}`);
     return http;
@@ -236,7 +241,7 @@ async function migrate() {
 async function main() {
     const [command, sub, name, flag, spec] = process.argv.slice(2);
     if (!command || command === "serve") {
-        await serve();
+        await serve(sub === "--skip-migrate");
     } else if (command === "migrate") {
         await migrate();
         process.stdout.write("migrated\n");

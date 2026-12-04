@@ -116,7 +116,7 @@ PREST_REGISTER_ADMIN=admin
 PREST_DATABASE=memory
 ```
 
-The tables (`memory_collections`, `memory_points`, `pam_users`, `pam_roles`, `pam_tokens`) and the registered pREST queries are created by `pam-server migrate`. PAM-server runs it on every start and `setup` runs it for a local store. Clients never register queries at runtime. `PREST_JWT_KEY` must match the key pREST's own config was started with (used to sign the admin bearer token for registered-query calls). If you have existing data in Qdrant, move it with [Migrating Qdrant data into Postgres](#migrating-qdrant-data-into-postgres) below.
+The tables (`memory_collections`, `memory_points`, `pam_users`, `pam_roles`, `pam_tokens`) and the registered pREST queries are created by `pam-server migrate`. PAM-server runs it on every start and `setup` runs it for a local store. When several PAM-server copies share one database, run `pam-server migrate` once, then start each copy with `pam-server serve --skip-migrate`; copies migrating at the same moment fail with "tuple concurrently updated". Clients never register queries at runtime. `PREST_JWT_KEY` must match the key pREST's own config was started with (used to sign the admin bearer token for registered-query calls). If you have existing data in Qdrant, move it with [Migrating Qdrant data into Postgres](#migrating-qdrant-data-into-postgres) below.
 
 ### PAM-server (shared hive)
 
@@ -132,6 +132,7 @@ For a team, run PAM-server in front of pREST (the `pam-server` service in the sa
 - Serious flags (secret upload, access to a project with no role, memory tampering) ban at once. High (20 karma) and Highest (100 karma) halve minor bans while no serious flag is active. Minor flags expire after 90 days, serious ones after 1 year.
 - Every response carries the user's standing: good, limited, very limited, at risk, or stranger. A fully private project cannot read other projects.
 - Kick-off after 3 bans: PAM-server moves the user's public entries to `PAM_ADMIN_USER`, revokes their tokens and roles, and answers every call with `hive disconnected`. `user add` re-adds them with no history.
+- Benchmark builds only: `docker build --build-arg PAM_BENCH=true` bakes `dist/build-flags.json`, which turns bans, kick-offs and the secret scan off (flags are still recorded). There is no runtime setting; never deploy that image.
 - A ban or kick-off never stops the agent: the refusal tells it to continue with its local MEMORY.md.
 - Personal memory: each user has a private project `personal-<user>` that only they and an admin can read. Its writes never count as private writes, and recall searches it right after the caller's own project.
 - Postgres: pREST logs in as the non-superuser `memory`. Init triggers block DROP, ALTER TABLE and TRUNCATE. The init script runs only on a new data directory. On an existing store, `memory` is still the superuser: create a new superuser, run `ALTER ROLE memory NOSUPERUSER`, then run the functions and event triggers from `stack/pgvector/init/01-guard.sh` once as the new superuser.

@@ -1,11 +1,22 @@
 import {
-    BASE_BAN_MS, activeFlags, banned, emptyState, onHiveRead, onPrivateWrite, onPublicWrite, onSerious, onSyncRejected, standing, tier
+    BASE_BAN_MS, activeFlags, banned, emptyState, onHiveRead, onPrivateWrite, onPublicWrite, onSerious, onSyncRejected, setBans, standing, tier
 } from "../src/server/karma.js";
 
 const T0 = Date.UTC(2026, 10, 29);
 const DAY = 86_400_000;
 
 describe("karma rules", () => {
+    test("with bans off, serious flags never ban or kick", () => {
+        const s = emptyState();
+        setBans(false);
+        try {
+            for (let i = 0; i < 3; i++) onSerious(s, "secret_upload", T0);
+        } finally {
+            setBans(true);
+        }
+        expect(s).toMatchObject({ bansServed: 0, banUntil: null, kicked: false });
+    });
+
     test("third private write raises a forced sync, a public write clears it and adds karma", () => {
         const s = emptyState();
         expect(onPrivateWrite(s, T0).forcedSync).toBe(false);

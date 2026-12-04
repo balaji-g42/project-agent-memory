@@ -61,7 +61,14 @@ export function standing(state: KarmaState, now: number): Standing {
     return "good";
 }
 
+let bansOn = true;
+
+export function setBans(on: boolean): void {
+    bansOn = on;
+}
+
 function placeBan(state: KarmaState, severity: Severity, now: number): void {
+    if (!bansOn) return;
     const earlier = activeFlags(state, now).filter(f => f.kind === "ban").length;
     let length = BASE_BAN_MS * 2 ** earlier;
     if (severity === "minor" && tier(state, now)) length /= 2;
