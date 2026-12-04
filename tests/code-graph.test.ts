@@ -55,17 +55,46 @@ describe('renderCodeGraph', () => {
         const out = renderCodeGraph(['b'], map, true);
         const lines = out.trim().split('\n');
         expect(lines[0]).toMatch(/^Static code graph from a full tree-sitter parse/);
-        expect(lines[1]).toBe('* loadConfig()  src/config.ts:L3  (1 caller)');
+        expect(lines[1]).toBe('= loadConfig()  src/config.ts:L3  (1 caller)');
         expect(out).toContain('  <-calls- main() (src/index.ts:L10)');
-        expect(out).toContain('- main()  src/index.ts:L10');
-        expect(out).toContain('  -calls-> loadConfig() (src/config.ts:L3)');
+        expect(out).toContain('\n- main()  src/index.ts:L10\n');
+        expect(out).not.toContain('  -calls-> loadConfig() (src/config.ts:L3)');
         expect(out).not.toContain('closest semantic matches');
     });
 
-    it('says when the seeds are only semantic matches', () => {
+    it('expands neighbours only when asked, marks inferred edges and lists unresolved calls per seed', () => {
+        const raw = {
+            nodes: graph.nodes.slice(0, 2).map((n, i) => (i ? n : { ...n, unresolved: ['element.hover L45', 'find L52'] })),
+            links: [{ source: 'a', target: 'b', relation: 'calls', confidence: 'INFERRED' }]
+        };
+        const map = new Map<string, CodeNode>(parseGraph(raw, ROOT).map(n => [n.node_id, n]));
+        expect(renderCodeGraph(['a'], map, true)).toContain('\n  unresolved: element.hover L45, find L52\n');
+        expect(renderCodeGraph(['a'], map, true)).toContain('\n~ -calls-> loadConfig() (src/config.ts:L3)\n');
+        expect(renderCodeGraph(['b'], map, true)).not.toMatch(/^[ ~] -calls->/m);
+        const wide = renderCodeGraph(['b'], map, true, new Set(['a', 'b']));
+        expect(wide).toContain('~ -calls-> loadConfig()');
+        expect(wide).not.toContain('  unresolved:');
+    });
+
+    it('says how many nodes were cut and which offset returns them', () => {
+        const many = {
+            nodes: Array.from({ length: 300 }, (_, i) => ({ id: `n${i}`, label: `fn${i}_${'x'.repeat(30)}()`, source_file: 'src/a.ts', source_location: `L${i}` })),
+            links: []
+        };
+        const map = new Map<string, CodeNode>(parseGraph(many, ROOT).map(n => [n.node_id, n]));
+        const first = renderCodeGraph(['n0'], map, true);
+        const cut = Number(first.match(/offset=(\d+)/)![1]);
+        expect(first).toContain(`... ${300 - cut} more nodes not shown; repeat the query with offset=${cut}`);
+        const next = renderCodeGraph(['n0'], map, true, new Set(['n0']), cut);
+        expect(next.split('\n')[1]).toBe(`- fn${cut}_${'x'.repeat(30)}()  src/a.ts:L${cut}`);
+    });
+
+    it('marks semantic seeds with * and says they are only semantic matches', () => {
         const nodes = parseGraph(graph, ROOT);
         const map = new Map<string, CodeNode>(nodes.map(n => [n.node_id, n]));
-        expect(renderCodeGraph(['b'], map, false)).toContain('No symbol has exactly this name');
+        const out = renderCodeGraph(['b'], map, false);
+        expect(out).toContain('No symbol has exactly this name');
+        expect(out).toContain('\n* loadConfig()  src/config.ts:L3');
     });
 
     it('reports no matches for an empty result', () => {

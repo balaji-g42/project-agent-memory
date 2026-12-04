@@ -28,6 +28,7 @@ interface CodeNode {
     source_location: string;
     out: CodeEdge[];
     in: CodeEdge[];
+    unresolved?: string[];
     hash: string;
 }
 
@@ -77,7 +78,8 @@ function parseGraph(raw: any, root: string): CodeNode[] {
             source_file: toRelativePath(root, String(n.source_file ?? "")),
             source_location: String(n.source_location ?? ""),
             out: [],
-            in: []
+            in: [],
+            ...(Array.isArray(n.unresolved) && n.unresolved.length ? { unresolved: n.unresolved.map(String) } : {})
         });
     }
 
@@ -124,7 +126,8 @@ function checkNodes(raw: unknown): CodeNode[] {
             source_file: String(n.source_file ?? ""),
             source_location: String(n.source_location ?? ""),
             out: edges(n.out),
-            in: edges(n.in)
+            in: edges(n.in),
+            ...(Array.isArray(n.unresolved) && n.unresolved.length ? { unresolved: n.unresolved.slice(0, 20).map(String) } : {})
         };
         return { ...node, hash: nodeHash(node) };
     });
@@ -196,7 +199,7 @@ function renderEdges(edges: CodeEdge[], arrow: string, nodes: Map<string, CodeNo
     const lines = edges.slice(0, max).map((e) => {
         const other = nodes.get(e.id);
         const name = other ? `${other.label} (${location(other)})` : e.id;
-        return `  ${arrow.replace("%", e.relation)} ${name}`;
+        return `${e.confidence === "INFERRED" ? "~ " : "  "}${arrow.replace("%", e.relation)} ${name}`;
     });
     if (edges.length > max) lines.push(`  ... ${edges.length - max} more`);
     return lines;
@@ -204,30 +207,34 @@ function renderEdges(edges: CodeEdge[], arrow: string, nodes: Map<string, CodeNo
 
 const TRUST_HEADER =
     "Static code graph from a full tree-sitter parse of every source file in the repo. " +
-    "Edge lists are complete for statically resolvable calls and imports: <-calls- lines are all callers, -calls-> lines all callees. " +
-    "Answer from this directly; Read a file only to see code, and grep only for dynamic dispatch (reflection, string-keyed handlers).\n";
+    "Unmarked edges are exact and complete for statically resolvable calls and imports: <-calls- lines are all callers, -calls-> lines all callees. " +
+    "Edges marked ~ are inferred from a guessed receiver type. " +
+    "unresolved: lists call sites that match a repo symbol name but could not be bound to one definition; grep only for those and for dynamic dispatch. " +
+    "Answer from this directly; Read a file only to see code.\n";
 
-function renderCodeGraph(seeds: string[], nodes: Map<string, CodeNode>, exact: boolean): string {
-    const order = [...seeds, ...[...nodes.keys()].filter((id) => !seeds.includes(id))];
+function renderCodeGraph(seeds: string[], nodes: Map<string, CodeNode>, exact: boolean, expand: Set<string> = new Set(seeds), offset: number = 0): string {
+    if (!seeds.length) return "No matching code nodes.";
+    const order = [...seeds, ...[...nodes.keys()].filter((id) => !seeds.includes(id))].filter((id) => nodes.has(id));
     let out = exact ? TRUST_HEADER : TRUST_HEADER + "No symbol has exactly this name; * lines are the closest semantic matches.\n";
-    for (const id of order) {
-        const node = nodes.get(id);
-        if (!node) continue;
-        const seed = seeds.includes(id);
-        const max = seed ? MAX_SEED_EDGES_SHOWN : MAX_EDGES_SHOWN;
+    for (let i = offset; i < order.length; i++) {
+        const node = nodes.get(order[i])!;
+        const seed = seeds.includes(node.node_id);
         const callers = node.in.filter((e) => e.relation === "calls").length;
-        const block = [
-            `${seed ? "*" : "-"} ${node.label}  ${location(node)}${seed ? `  (${callers} caller${callers === 1 ? "" : "s"})` : ""}`,
+        const head = `${seed ? (exact ? "=" : "*") : "-"} ${node.label}  ${location(node)}${seed ? `  (${callers} caller${callers === 1 ? "" : "s"})` : ""}`;
+        const max = seed ? MAX_SEED_EDGES_SHOWN : MAX_EDGES_SHOWN;
+        const block = (expand.has(node.node_id) ? [
+            head,
             ...renderEdges(node.out, "-%->", nodes, max),
-            ...renderEdges(node.in, "<-%-", nodes, max)
-        ].join("\n") + "\n";
-        if (out.length + block.length > MAX_OUTPUT_CHARS) {
-            out += `... output truncated at ${MAX_OUTPUT_CHARS} chars; narrow the query or lower depth\n`;
+            ...renderEdges(node.in, "<-%-", nodes, max),
+            ...(seed && node.unresolved?.length ? [`  unresolved: ${node.unresolved.join(", ")}`] : [])
+        ] : [head]).join("\n") + "\n";
+        if (i > offset && out.length + block.length > MAX_OUTPUT_CHARS) {
+            out += `... ${order.length - i} more nodes not shown; repeat the query with offset=${i}\n`;
             break;
         }
         out += block;
     }
-    return seeds.length ? out : "No matching code nodes.";
+    return out;
 }
 
 async function queryCodeGraph(
@@ -235,7 +242,8 @@ async function queryCodeGraph(
     query: string,
     depth: number = 1,
     limit: number = 5,
-    relation: string | null = null
+    relation: string | null = null,
+    offset: number = 0
 ): Promise<string> {
     if (!(await hasCodeGraph(projectName))) {
         return "No code graph for this project. Run code_graph with op=index first.";
@@ -265,7 +273,9 @@ async function queryCodeGraph(
     }
 
     let frontier = [...seeds];
+    const expand = new Set(seeds);
     for (let d = 0; d < depth && frontier.length > 0 && nodes.size < MAX_QUERY_NODES; d++) {
+        for (const id of frontier) expand.add(id);
         const next = new Set<string>();
         for (const id of frontier) {
             const node = nodes.get(id)!;
@@ -289,7 +299,7 @@ async function queryCodeGraph(
         }
     }
 
-    return renderCodeGraph(seeds, nodes, exact);
+    return renderCodeGraph(seeds, nodes, exact, expand, offset);
 }
 
 async function searchCodeNodes(projectName: string, query: string, limit: number = 3, queryVector?: number[]): Promise<Array<{ score: number; label: string; location: string }>> {

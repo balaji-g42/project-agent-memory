@@ -324,6 +324,7 @@ server.registerTool('code_graph', {
         depth: z.number().int().min(0).max(3).default(1).describe("op=query: edge hops to walk from the matches"),
         limit: z.number().int().min(1).max(20).default(5).describe("op=query: number of seed matches"),
         relation: z.string().optional().describe("op=query: only walk edges of this relation, e.g. calls, imports"),
+        offset: z.number().int().min(0).default(0).describe("op=query: skip this many nodes, to page past a truncated result"),
         root: z.string().optional().describe("op=index: absolute repo path (required)"),
         nodes: z.array(z.any()).optional().describe("Internal: parsed nodes that mem uploads to PAM-server for op=index")
     })
@@ -339,7 +340,7 @@ server.registerTool('code_graph', {
         return text(await codeGraphStats(params.project_name));
     }
     if (!params.query) throw new Error("op=query requires query");
-    return text(await queryCodeGraph(params.project_name, params.query, params.depth, params.limit, params.relation ?? null));
+    return text(await queryCodeGraph(params.project_name, params.query, params.depth, params.limit, params.relation ?? null, params.offset));
 });
 
 if (isRemote()) {

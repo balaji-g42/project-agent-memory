@@ -18,6 +18,7 @@ export interface GraphNode {
     label: string;
     source_file: string;
     source_location: string;
+    unresolved?: string[];
 }
 
 export interface GraphEdge {
@@ -51,6 +52,7 @@ interface PendingCall {
     retOf?: string;
     shadowed: boolean;
     sup: boolean;
+    site: string;
 }
 
 function callee(receiver: string): string | undefined {
@@ -400,7 +402,8 @@ export async function extractCodeGraph(root: string): Promise<{ nodes: GraphNode
                 shadowed: !call.receiver && (externals.has(call.name) || params.some((p) => {
                     const fn = innermost(p.pos);
                     return p.name === call.name && !!fn && fn.start <= pos && pos < fn.end;
-                }))
+                })),
+                site: `${call.receiver ? `${call.receiver.replace(/\s+/g, " ").slice(0, 40)}.` : ""}${call.name} L${call.node.startPosition.row + 1}`
             });
         }
 
@@ -444,13 +447,13 @@ export async function extractCodeGraph(root: string): Promise<{ nodes: GraphNode
         }
     }
 
-    for (const call of calls) {
+    const resolveCall = (call: PendingCall) => {
         const pick = (ids: string[]) => {
             if (ids.length === 1) return ids[0];
             const plain = call.member ? [] : ids.filter((id) => !methods.has(id));
             return plain.length === 1 ? plain[0] : undefined;
         };
-        if (call.shadowed) continue;
+        if (call.shadowed) return;
         const notSelf = (ids: Iterable<string>) => {
             const visible = [...ids].filter((id) => {
                 const p = nestedIn.get(id);
@@ -465,7 +468,7 @@ export async function extractCodeGraph(root: string): Promise<{ nodes: GraphNode
         if (nsFile) {
             const ids = notSelf(defsByFile.get(nsFile)?.get(call.name) ?? []).filter((id) => !methods.has(id));
             if (ids.length === 1) edges.push({ source: call.from, target: ids[0], relation: "calls", confidence: "EXTRACTED" });
-            continue;
+            return;
         }
         const importedTypes = call.recv ? new Set([...(imports.get(call.file) ?? [])].map((f) => moduleTypes.get(f)?.get(call.recv!)).filter((t) => t !== undefined)) : new Set<string | null>();
         let type = call.type ?? (importedTypes.size === 1 ? [...importedTypes][0] ?? undefined : undefined);
@@ -486,13 +489,24 @@ export async function extractCodeGraph(root: string): Promise<{ nodes: GraphNode
                 if (typed.length) break;
             }
             if (target) edges.push({ source: call.from, target, relation: "calls", confidence: call.exact ? "EXTRACTED" : "INFERRED" });
-            if (target || call.receiver !== "self") continue;
+            if (target || call.receiver !== "self") return;
         }
-        if (call.receiver === "other") continue;
+        if (call.receiver === "other") return;
         const global = notSelf(defsGlobal.get(call.name) ?? []).filter((id) => (call.member ? !owner(id) : !methods.has(id)));
         const target = same.length ? pick(same) : imported.length ? pick(imported) : pick(global);
         const confidence = same.length || imported.length ? "EXTRACTED" : "INFERRED";
         if (target) edges.push({ source: call.from, target, relation: "calls", confidence });
+    };
+
+    const byId = new Map(nodes.map((n) => [n.id, n]));
+    for (const call of calls) {
+        const before = edges.length;
+        resolveCall(call);
+        const node = byId.get(call.from);
+        const known = [...(defsGlobal.get(call.name) ?? [])].some((id) => id !== call.from && (!call.member || methods.has(id) || !!namespaces.get(call.file)?.has(call.recv ?? "")));
+        if (edges.length > before || call.shadowed || !known || !node) continue;
+        node.unresolved ??= [];
+        if (node.unresolved.length < 20 && !node.unresolved.includes(call.site)) node.unresolved.push(call.site);
     }
 
     return { nodes, edges };

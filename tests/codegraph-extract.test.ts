@@ -140,6 +140,16 @@ describe("extractCodeGraph", () => {
         expect(calls.some((c) => c.startsWith("com/x/Other.java::Other.same ->"))).toBe(false);
     });
 
+    it("records call sites that name a repo symbol but bind to no definition", async () => {
+        const { graph } = await summarize(FIXTURE);
+        const unresolved = Object.fromEntries(graph.nodes.filter((n) => n.unresolved).map((n) => [n.id, n.unresolved]));
+        expect(unresolved).toEqual({
+            "a.dart::A.m": ["n L7"],
+            "com/x/Other.java::Other.same": ["o.only L2"],
+            "h.py::H.fill": ["element.hover L7", "self._store.find L8", "sys.stdout.util L10"]
+        });
+    });
+
     it("builds file and qualified symbol nodes with graphify-style labels and line locations", async () => {
         const { graph } = await summarize(FIXTURE);
         const byId = new Map(graph.nodes.map((n) => [n.id, n]));
