@@ -352,3 +352,109 @@ describe('not set up (no config.json)', () => {
         expect(bare({ hook_event_name: 'UserPromptSubmit', session_id: 's9', cwd: project, prompt: 'hello there friend' })).toBe('');
     });
 });
+
+describe('MEMORY.md "left off" block', () => {
+    const START = '<!-- PAM:left-off start -->';
+    const END = '<!-- PAM:left-off end -->';
+    const dir = () => fs.mkdtempSync(path.join(home, 'mem-'));
+    const memFile = (d: string) => path.join(d, 'MEMORY.md');
+    const ctx = (active: unknown) => `productContext: {}\nactiveContext: ${JSON.stringify(active)}\nsystemPatterns: []`;
+    const write = (d: string, text: string) => {
+        const res = spawnSync('node', ['-e', 'require(process.argv[1]).writeLeftOff(process.argv[2], process.argv[3])', HOOK, d, text], { encoding: 'utf8' });
+        expect(res.status).toBe(0);
+    };
+    const blocks = (s: string) => s.split(START).length - 1;
+    const outside = (s: string) => s.slice(0, s.indexOf(START)) + s.slice(s.indexOf(END) + END.length);
+    const userLines = '- [Rule A](a.md) — keep\n\n- [Rule B](b.md) — trailing spaces   \n';
+
+    it('creates MEMORY.md and the folder when missing', () => {
+        const d = path.join(dir(), 'memory');
+        write(d, ctx({ currentFocus: 'focus one', nextSteps: ['step a', 'step b'] }));
+        const s = fs.readFileSync(memFile(d), 'utf8');
+        expect(s.startsWith(START)).toBe(true);
+        expect(s).toContain('- currentFocus: focus one');
+        expect(s).toContain('- nextSteps: step a; step b');
+    });
+
+    it('copies only activeContext, never patterns or other entries', () => {
+        const d = dir();
+        write(d, `productContext: {"note":"product-only"}\nactiveContext: {"currentFocus":"f"}\nsystemPatterns: [{"pattern":"private pattern text"}]`);
+        const s = fs.readFileSync(memFile(d), 'utf8');
+        expect(s).not.toContain('product-only');
+        expect(s).not.toContain('private pattern text');
+    });
+
+    it('puts the block first and keeps every other byte when the file has no block', () => {
+        const d = dir();
+        fs.writeFileSync(memFile(d), userLines);
+        write(d, ctx({ currentFocus: 'x' }));
+        const s = fs.readFileSync(memFile(d), 'utf8');
+        expect(s.startsWith(START)).toBe(true);
+        expect(s.endsWith(`${END}\n\n${userLines}`)).toBe(true);
+    });
+
+    it('rewrites the block in place on a second session start and leaves other lines alone', () => {
+        const d = dir();
+        fs.writeFileSync(memFile(d), `# Index\n${START}\nold block\n${END}\n${userLines}`);
+        write(d, ctx({ currentFocus: 'first' }));
+        write(d, ctx({ currentFocus: 'second' }));
+        const s = fs.readFileSync(memFile(d), 'utf8');
+        expect(blocks(s)).toBe(1);
+        expect(s).toContain('- currentFocus: second');
+        expect(s).not.toContain('first');
+        expect(s).not.toContain('old block');
+        expect(outside(s)).toBe(`# Index\n\n${userLines}`);
+    });
+
+    it.each([
+        ['no activeContext line', 'productContext: {}'],
+        ['empty activeContext', ctx({})],
+        ['clipped activeContext', 'activeContext: {"currentFocus":"cut off...'],
+        ['no context at all', ''],
+    ])('leaves the file as it was with %s', (_name, text) => {
+        const d = dir();
+        const before = `${START}\nkept\n${END}\n\n${userLines}`;
+        fs.writeFileSync(memFile(d), before);
+        write(d, text);
+        expect(fs.readFileSync(memFile(d), 'utf8')).toBe(before);
+    });
+
+    it('keeps the block small: fields capped, long values clipped, one line each', () => {
+        const d = dir();
+        const active: Record<string, string> = { currentFocus: `line one\nline two ${'x'.repeat(2000)}` };
+        for (let i = 0; i < 20; i++) active[`k${i}`] = `v${i}`;
+        write(d, ctx(active));
+        const s = fs.readFileSync(memFile(d), 'utf8');
+        const lines = s.trim().split('\n');
+        expect(lines.length).toBeLessThanOrEqual(13);
+        expect(s).toContain('line one line two');
+        expect(Math.max(...lines.map((l) => l.length))).toBeLessThanOrEqual(403);
+        expect(Buffer.byteLength(s)).toBeLessThan(6000);
+    });
+
+    it('a --left-off run with PAM unreachable leaves MEMORY.md as it was', () => {
+        const d = dir();
+        const before = `${START}\nkept\n${END}\n\n${userLines}`;
+        fs.writeFileSync(memFile(d), before);
+        const res = spawnSync('node', [HOOK, '--left-off', 'any-project', d], {
+            encoding: 'utf8', timeout: 30000,
+            env: { ...process.env, HOME: home, USERPROFILE: home, PAM_SERVER_URL: 'http://127.0.0.1:9', PAM_TOKEN: 'test' },
+        });
+        expect(res.status).toBe(0);
+        expect(fs.readFileSync(memFile(d), 'utf8')).toBe(before);
+    });
+
+    it('SessionEnd returns inside the 1.5 s plugin budget and prints nothing', () => {
+        const d = dir();
+        const t0 = Date.now();
+        const out = run({ hook_event_name: 'SessionEnd', session_id: 's30', cwd: project, reason: 'other', transcript_path: path.join(d, 's30.jsonl') },
+            { PAM_SERVER_URL: 'http://127.0.0.1:9', PAM_TOKEN: 'test' });
+        expect(out).toBe('');
+        expect(Date.now() - t0).toBeLessThan(1500);
+    });
+
+    it('hooks.json registers SessionEnd on inject.cjs', () => {
+        const cmd = JSON.parse(fs.readFileSync(HOOKS_JSON, 'utf8')).hooks.SessionEnd[0].hooks[0].command as string;
+        expect(cmd).toContain('inject.cjs');
+    });
+});

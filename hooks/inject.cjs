@@ -175,7 +175,8 @@ RULES:
   4. This memory is primary. If it fails (HTTP 530, bank missing, tools unavailable, hive ban,
      "hive disconnected"): say so in one line, never stop the task, use the local auto-memory
      folder (~/.claude/projects/<project>/memory, MEMORY.md) only then, and copy those entries
-     into this memory once it is back.
+     into this memory once it is back. Exception: the "Where the last session left off" block
+     in MEMORY.md is written by PAM from this memory; read and trust it, never edit it.
   5. Repeated mistakes: memory_read the pattern first, update it with metadata repeated=true
      instead of duplicating, and check it before similar work.
   6. Other projects: only when the user asks about them (see skill).
@@ -547,10 +548,72 @@ function onSessionStart(payload) {
       ? `Code graph: ${loaded.code.nodes} nodes indexed; it re-indexes after each Edit/Write.`
       : "Code graph: not indexed.";
     context = `\n\n${code}\n\nLOADED CONTEXT:\n${loaded.text}`;
+    try {
+      writeLeftOff(memoryDirOf(payload), loaded.text);
+    } catch {}
   } catch {
     context = "\n\nLOADED CONTEXT: unavailable - call memory_context for this project.";
   }
   return MEMORY_RULES(name, memorySetup(), cliPath()) + context + updateNotice();
+}
+
+const LEFT_OFF_START = "<!-- PAM:left-off start -->";
+const LEFT_OFF_END = "<!-- PAM:left-off end -->";
+const LEFT_OFF_MAX_LINE = 400;
+const LEFT_OFF_MAX_FIELDS = 10;
+
+function memoryDirOf(payload) {
+  return payload.transcript_path ? path.join(path.dirname(payload.transcript_path), "memory") : "";
+}
+
+function writeLeftOff(memoryDir, contextText) {
+  if (!memoryDir) return;
+  const line = String(contextText || "").split("\n").find((l) => l.startsWith("activeContext: "));
+  let active;
+  try {
+    active = JSON.parse(line.slice("activeContext: ".length));
+  } catch {
+    return;
+  }
+  const fields = Object.entries(active || {}).filter(([, v]) => v != null && String(v) !== "");
+  if (!fields.length) return;
+  const clip = (s) => (s.length > LEFT_OFF_MAX_LINE ? `${s.slice(0, LEFT_OFF_MAX_LINE)}...` : s);
+  const show = (v) => (Array.isArray(v) ? v.join("; ") : typeof v === "object" ? JSON.stringify(v) : String(v));
+  const block = [
+    LEFT_OFF_START,
+    `## Where the last session left off (from PAM, ${today()}; rewritten every session, do not edit)`,
+    ...fields.slice(0, LEFT_OFF_MAX_FIELDS).map(([k, v]) => clip(`- ${k}: ${show(v).replace(/\s*\n\s*/g, " ")}`)),
+    LEFT_OFF_END,
+  ].join("\n");
+  const file = path.join(memoryDir, "MEMORY.md");
+  let old = "";
+  try {
+    old = fs.readFileSync(file, "utf8");
+  } catch {}
+  const start = old.indexOf(LEFT_OFF_START);
+  const end = old.indexOf(LEFT_OFF_END, start);
+  const next =
+    start >= 0 && end > start
+      ? old.slice(0, start) + block + old.slice(end + LEFT_OFF_END.length)
+      : old
+      ? `${block}\n\n${old}`
+      : `${block}\n`;
+  if (next === old) return;
+  fs.mkdirSync(memoryDir, { recursive: true });
+  const tmp = `${file}.pam-${process.pid}.tmp`;
+  fs.writeFileSync(tmp, next, "utf8");
+  fs.renameSync(tmp, file);
+}
+
+function onSessionEnd(payload) {
+  const dir = memoryDirOf(payload);
+  if (!dir || isVault()) return "";
+  spawn(process.execPath, [__filename, "--left-off", projectName(payload.cwd || process.cwd()), dir], {
+    detached: true,
+    stdio: "ignore",
+    windowsHide: true,
+  }).unref();
+  return "";
 }
 
 function onUserPromptSubmit(payload) {
@@ -859,6 +922,7 @@ const HANDLERS = {
   PostToolUseFailure: onPostToolUseFailure,
   PermissionDenied: onPermissionDenied,
   Stop: onStop,
+  SessionEnd: onSessionEnd,
 };
 
 function main(raw) {
@@ -873,7 +937,15 @@ function main(raw) {
   if (handler) emit(payload.hook_event_name, handler(payload));
 }
 
-let buffer = "";
-process.stdin.setEncoding("utf8");
-process.stdin.on("data", (chunk) => (buffer += chunk));
-process.stdin.on("end", () => main(buffer));
+module.exports = { writeLeftOff };
+
+if (require.main === module && process.argv[2] === "--left-off") {
+  try {
+    writeLeftOff(process.argv[4], JSON.parse(execCli(["context", process.argv[3]], "", CONTEXT_TIMEOUT_MS)).text);
+  } catch {}
+} else if (require.main === module) {
+  let buffer = "";
+  process.stdin.setEncoding("utf8");
+  process.stdin.on("data", (chunk) => (buffer += chunk));
+  process.stdin.on("end", () => main(buffer));
+}
