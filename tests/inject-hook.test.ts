@@ -155,6 +155,51 @@ describe('PreToolUse Grep/Glob/Read gate', () => {
     });
 });
 
+describe('code_graph index in the background', () => {
+    const offline = { PAM_SERVER_URL: 'http://127.0.0.1:9', PAM_TOKEN: 'test' };
+    const statsFile = state(`codegraph-${projectName}.json`);
+    const readStats = () => (fs.existsSync(statsFile) ? JSON.parse(fs.readFileSync(statsFile, 'utf8')) : null);
+    const waitForError = async () => {
+        for (let i = 0; i < 60 && !readStats()?.error; i++) await new Promise((r) => setTimeout(r, 500));
+        return readStats();
+    };
+
+    it('denies a code_graph op=index call, starts the index in the background, and lets queries through', async () => {
+        const pre = (op: string) => run({ hook_event_name: 'PreToolUse', session_id: 's40', cwd: project, tool_name: 'mcp__plugin_pam_mem__code_graph', tool_input: { op, project_name: projectName, root: project } }, offline);
+        const out = JSON.parse(pre('index'));
+        expect(out.hookSpecificOutput.permissionDecision).toBe('deny');
+        expect(out.hookSpecificOutput.permissionDecisionReason).toContain('runs in the background');
+        expect(pre('query')).toBe('');
+        expect((await waitForError())?.error).toBeTruthy();
+    }, 40000);
+
+    it('an Edit on an indexed project starts the background index and returns at once', async () => {
+        fs.writeFileSync(statsFile, JSON.stringify({ indexed: true, nodes: 1 }));
+        const t0 = Date.now();
+        run({ hook_event_name: 'PostToolUse', session_id: 's41', cwd: project, tool_name: 'Edit', tool_input: { file_path: path.join(project, 'a.ts') } }, offline);
+        expect(Date.now() - t0).toBeLessThan(5000);
+        const stats = await waitForError();
+        expect(stats).toMatchObject({ indexed: true, nodes: 1 });
+        expect(stats.error).toBeTruthy();
+    }, 40000);
+
+    it('a failed --index run records the error and removes the lock', () => {
+        fs.writeFileSync(statsFile, JSON.stringify({ indexed: true, nodes: 1 }));
+        const res = spawnSync('node', [HOOK, '--index', projectName, project], {
+            encoding: 'utf8', timeout: 30000, env: { ...process.env, HOME: home, USERPROFILE: home, ...offline },
+        });
+        expect(res.status).toBe(0);
+        expect(readStats().error).toBeTruthy();
+        expect(exists(`codegraph-lock-${projectName}`)).toBe(false);
+    });
+
+    it('shows the last background index error when Grep is denied', () => {
+        fs.writeFileSync(statsFile, JSON.stringify({ indexed: true, nodes: 1, error: 'boom' }));
+        const out = JSON.parse(run({ hook_event_name: 'PreToolUse', session_id: 's42', cwd: project, tool_name: 'Grep', tool_input: { pattern: 'x' } }));
+        expect(out.hookSpecificOutput.permissionDecisionReason).toContain('The last background index failed: boom');
+    });
+});
+
 describe('PreToolUse backstop', () => {
     const pre = (tool_name: string, tool_input: Record<string, any>) => run({ hook_event_name: 'PreToolUse', session_id: 's5', cwd: project, tool_name, tool_input });
     const decision = (out: string) => (out ? JSON.parse(out).hookSpecificOutput?.permissionDecision : undefined);
@@ -178,9 +223,9 @@ describe('PreToolUse backstop', () => {
         expect(pre(tool, input)).toBe('');
     });
 
-    it('PreToolUse matcher covers Bash and memory_admin', () => {
+    it('PreToolUse matcher covers Bash, memory_admin and code_graph', () => {
         const matcher = JSON.parse(fs.readFileSync(HOOKS_JSON, 'utf8')).hooks.PreToolUse[0].matcher as string;
-        for (const tool of ['Bash', 'Read', 'mcp__plugin_pam_mem__memory_admin']) expect(new RegExp(`^(?:${matcher})$`).test(tool)).toBe(true);
+        for (const tool of ['Bash', 'Read', 'mcp__plugin_pam_mem__memory_admin', 'mcp__plugin_pam_mem__code_graph', 'mcp__mem__code_graph']) expect(new RegExp(`^(?:${matcher})$`).test(tool)).toBe(true);
     });
 });
 

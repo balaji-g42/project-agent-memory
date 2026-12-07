@@ -1,5 +1,8 @@
 import { describe, it, expect } from '@jest/globals';
-import { parseGraph, renderCodeGraph } from '../src/mcp_tools/codeGraph.js';
+import { mkdtempSync, mkdirSync, writeFileSync } from 'fs';
+import { tmpdir } from 'os';
+import { join } from 'path';
+import { parseGraph, renderCodeGraph, projectNameOf, storeCodeGraph } from '../src/mcp_tools/codeGraph.js';
 import type { CodeNode } from '../src/mcp_tools/codeGraph.js';
 
 const ROOT = process.platform === 'win32' ? 'C:\\repo' : '/repo';
@@ -99,5 +102,32 @@ describe('renderCodeGraph', () => {
 
     it('reports no matches for an empty result', () => {
         expect(renderCodeGraph([], new Map(), true)).toBe('No matching code nodes.');
+    });
+});
+
+describe('projectNameOf', () => {
+    const base = mkdtempSync(join(tmpdir(), 'pam-cg-'));
+    const dir = (name: string, file?: string, text?: string) => {
+        const d = join(base, name);
+        mkdirSync(d);
+        if (file) writeFileSync(join(d, file), text!);
+        return d;
+    };
+
+    it('uses the same lookup as the PAM hook: manifest name first, then the folder name', () => {
+        expect(projectNameOf(dir('a', 'package.json', '{"name":"pkg-name"}'))).toBe('pkg-name');
+        expect(projectNameOf(dir('b', 'pyproject.toml', '[project]\nname = "py-name"\n'))).toBe('py-name');
+        expect(projectNameOf(dir('c', 'pubspec.yaml', 'name: dart_name\n'))).toBe('dart_name');
+        expect(projectNameOf(dir('folder-name'))).toBe('folder-name');
+    });
+});
+
+describe('storeCodeGraph project guard', () => {
+    it('rejects a code base whose name differs from project_name before touching the store', async () => {
+        await expect(storeCodeGraph('project-a', [], 'project-b')).rejects.toThrow('Wrong project name?');
+    });
+
+    it('rejects an upload that does not say which code base it is', async () => {
+        await expect(storeCodeGraph('project-a', [], undefined)).rejects.toThrow('update the PAM plugin');
     });
 });

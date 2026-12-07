@@ -24,6 +24,7 @@ function authHeader(location: string): Record<string, string> {
 }
 
 const MAX_PARAM_CHARS = 6000;
+const UPSERT_CONCURRENCY = 8;
 const CHUNK_SQL = `substr({{sqlVal "chunk"}}::text, 2, length({{sqlVal "chunk"}}::text) - 2)`;
 
 function encodedLength(text: string): number {
@@ -431,13 +432,13 @@ class PrestVectorClient implements VectorClient {
             : mode === "insert_only"
                 ? { single: "upsert_point_insert_only", start: null }
                 : { single: "upsert_point", start: "upsert_point_chunk_start" };
-        for (const point of options.points) {
+        const writeOne = async (point: Point) => {
             const key = { collection: name, id: String(point.id), filter_json };
             const vector = { "X-Vector": toVectorHeaderValue(point.vector) };
             const payload = JSON.stringify(point.payload ?? {});
             if (encodedLength(payload) <= MAX_PARAM_CHARS) {
                 await execWrite("memory", queries.single, { ...key, payload }, vector);
-                continue;
+                return;
             }
             if (!queries.start) throw new Error("insert_only upserts must fit in a single request");
             const [first, ...rest] = splitForUrl(payload, MAX_PARAM_CHARS);
@@ -446,7 +447,19 @@ class PrestVectorClient implements VectorClient {
                 await execWrite("memory", "append_point_chunk", { collection: name, id: key.id, chunk: `x${chunk}x` });
             }
             await execWrite("memory", "finish_point_chunks", { collection: name, id: key.id });
-        }
+        };
+        const queue = [...options.points];
+        let failed = false;
+        await Promise.all(Array.from({ length: Math.min(UPSERT_CONCURRENCY, queue.length) }, async () => {
+            for (let point = queue.shift(); point && !failed; point = queue.shift()) {
+                try {
+                    await writeOne(point);
+                } catch (err) {
+                    failed = true;
+                    throw err;
+                }
+            }
+        }));
         return { status: "completed" };
     }
 

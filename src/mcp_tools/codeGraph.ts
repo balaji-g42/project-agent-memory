@@ -1,5 +1,6 @@
 import { createHash } from "crypto";
-import { isAbsolute, relative, resolve } from "path";
+import { readFileSync } from "fs";
+import { basename, isAbsolute, join, normalize, relative, resolve } from "path";
 import { v5 as uuidv5 } from "uuid";
 import config from "../config.js";
 import { client } from "../init.js";
@@ -14,6 +15,7 @@ const MAX_QUERY_NODES = 40;
 const MAX_EDGES_SHOWN = 12;
 const MAX_SEED_EDGES_SHOWN = 40;
 const MAX_OUTPUT_CHARS = 6000;
+const MARKER_NODE = "__code_base__";
 
 interface CodeEdge {
     id: string;
@@ -133,12 +135,61 @@ function checkNodes(raw: unknown): CodeNode[] {
     });
 }
 
-async function indexCodeGraph(projectName: string, rootDir: string): Promise<IndexResult> {
-    return storeCodeGraph(projectName, await extractNodes(rootDir));
+function matchIn(file: string, regex: RegExp): string | null {
+    try {
+        const m = readFileSync(file, "utf8").trim().match(regex);
+        return m ? m[1].trim() : null;
+    } catch {
+        return null;
+    }
 }
 
-async function storeCodeGraph(projectName: string, nodes: CodeNode[]): Promise<IndexResult> {
+function jsonName(file: string): string | null {
+    try {
+        const data = JSON.parse(readFileSync(file, "utf8"));
+        return typeof data.name === "string" && data.name ? data.name : null;
+    } catch {
+        return null;
+    }
+}
+
+function projectNameOf(rootDir: string): string {
+    const root = normalize(rootDir);
+    return (
+        matchIn(join(root, "pyproject.toml"), /^\s*name\s*=\s*["']([^"']+)["']/m) ||
+        matchIn(join(root, "setup.py"), /name\s*=\s*["']([^"']+)["']/) ||
+        matchIn(join(root, "setup.cfg"), /^\s*name\s*=\s*(.+)$/m) ||
+        jsonName(join(root, "package.json")) ||
+        matchIn(join(root, "pubspec.yaml"), /^name:\s*(\S+)/m) ||
+        basename(root) ||
+        "default"
+    );
+}
+
+async function indexCodeGraph(projectName: string, rootDir: string): Promise<IndexResult> {
+    return storeCodeGraph(projectName, await extractNodes(rootDir), projectNameOf(rootDir));
+}
+
+async function storeCodeGraph(projectName: string, nodes: CodeNode[], codeBase: string | undefined): Promise<IndexResult> {
+    if (!codeBase) throw new Error("code_graph index needs the code base's project name; update the PAM plugin");
+    if (codeBase !== projectName) {
+        throw new Error(`the code base is project "${codeBase}", not "${projectName}". Wrong project name? Check the code base or the project name.`);
+    }
     const collectionName = await ensureCodeCollection(projectName);
+
+    const markerId = codePointId(projectName, MARKER_NODE);
+    const [marker] = await client.retrieve(collectionName, { ids: [markerId], with_payload: true });
+    const stored = marker?.payload?.code_base;
+    if (stored && stored !== codeBase) {
+        throw new Error(`the code graph of "${projectName}" was built from code base "${stored}", not "${codeBase}". Wrong project name? Check the code base or the project name.`);
+    }
+    if (!stored) {
+        const [vector] = await embedTexts([codeBase]);
+        await client.upsert(collectionName, {
+            wait: true,
+            points: [{ id: markerId, vector, payload: { type: "codeGraphMarker", code_base: codeBase, timestamp: new Date().toISOString() } }]
+        });
+    }
 
     const { points: existing } = await client.scroll(collectionName, {
         filter: { must: [{ key: "project", match: { value: projectName } }] },
@@ -187,8 +238,12 @@ async function hasCodeGraph(projectName: string): Promise<boolean> {
 
 async function codeGraphStats(projectName: string): Promise<{ indexed: boolean; nodes: number }> {
     if (!(await hasCodeGraph(projectName))) return { indexed: false, nodes: 0 };
-    const info = await client.getCollection(codeCollection(projectName));
-    return { indexed: true, nodes: Number(info.points_count ?? 0) };
+    const name = codeCollection(projectName);
+    const [info, markers] = await Promise.all([
+        client.getCollection(name),
+        client.retrieve(name, { ids: [codePointId(projectName, MARKER_NODE)], with_payload: false })
+    ]);
+    return { indexed: true, nodes: Number(info.points_count ?? 0) - markers.length };
 }
 
 function location(node: CodeNode): string {
@@ -316,5 +371,5 @@ async function searchCodeNodes(projectName: string, query: string, limit: number
         .map((p) => ({ score: p.score, label: p.payload!.metadata.label, location: location(p.payload!.metadata) }));
 }
 
-export { parseGraph, renderCodeGraph, indexCodeGraph, extractNodes, checkNodes, storeCodeGraph, queryCodeGraph, codeGraphStats, searchCodeNodes };
+export { parseGraph, renderCodeGraph, indexCodeGraph, extractNodes, projectNameOf, checkNodes, storeCodeGraph, queryCodeGraph, codeGraphStats, searchCodeNodes };
 export type { CodeNode };

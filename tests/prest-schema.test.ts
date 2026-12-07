@@ -4,6 +4,9 @@ import type { AddressInfo } from 'net';
 
 let registryCalls = 0;
 let failSearch = 0;
+let inFlight = 0;
+let maxInFlight = 0;
+let upserts = 0;
 let server: http.Server;
 let Client: any;
 
@@ -15,6 +18,15 @@ beforeAll(async () => {
             if (req.url?.includes('/search_points') && failSearch > 0) {
                 failSearch--;
                 res.writeHead(404).end('query not found');
+                return;
+            }
+            if (req.url?.includes('/upsert_point?')) {
+                upserts++;
+                maxInFlight = Math.max(maxInFlight, ++inFlight);
+                setTimeout(() => {
+                    inFlight--;
+                    res.writeHead(200, { 'Content-Type': 'application/json' }).end('[]');
+                }, 30);
                 return;
             }
             res.writeHead(200, { 'Content-Type': 'application/json' }).end('[]');
@@ -52,5 +64,14 @@ describe('pREST query registration', () => {
         registryCalls = 0;
         await new Client().migrate();
         expect(registryCalls).toBeGreaterThan(0);
+    });
+});
+
+describe('pREST upsert', () => {
+    it('writes every point with at most 8 requests in flight', async () => {
+        const points = Array.from({ length: 20 }, (_, i) => ({ id: `p${i}`, vector: [0.1, 0.2], payload: { n: i } }));
+        await new Client().upsert('c', { wait: true, points });
+        expect(upserts).toBe(20);
+        expect(maxInFlight).toBe(8);
     });
 });

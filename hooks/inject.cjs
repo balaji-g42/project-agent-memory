@@ -10,7 +10,7 @@ const STATE_PREFIX = "pam-";
 const MAX_BLOCKS = 2;
 const CONTEXT_TIMEOUT_MS = 20000;
 const RECALL_TIMEOUT_MS = 8000;
-const INDEX_TIMEOUT_MS = 600000;
+const INDEX_TIMEOUT_MS = 7200000;
 const MIN_RECALL_PROMPT = 12;
 const MAX_CONTEXT_CHARS = 6000;
 
@@ -650,6 +650,17 @@ function onPreToolUse(payload) {
   const blocked = backstop(payload);
   if (blocked) return blocked;
   if (/^Bash$|memory_admin$/.test(payload.tool_name || "")) return "";
+  if (CODE_GRAPH_TOOL.test(payload.tool_name || "")) {
+    const input = payload.tool_input || {};
+    if (input.op !== "index" || !input.project_name) return "";
+    const root = input.root || payload.cwd || process.cwd();
+    const last = (readCodeStats(input.project_name) || {}).error;
+    startIndex(input.project_name, root);
+    return deny(
+      `Indexing ${input.project_name} from ${root} now runs in the background; it is not finished yet. ` +
+        `Check progress with code_graph op=stats.${last ? ` The last background index failed: ${last}` : ""}`
+    );
+  }
   if (/^(Edit|Write|MultiEdit)$/.test(payload.tool_name || "")) {
     return PLAN_FILE.test((payload.tool_input || {}).file_path || "") ? PLAN_RULE : "";
   }
@@ -676,9 +687,18 @@ function onPreToolUse(payload) {
       permissionDecisionReason:
         "Call code_graph op=query first (op=index if it reports not indexed). Grep/Glob/Read unlock " +
         "for the rest of this session after a code_graph op=query; then use them for literal " +
-        "strings, config values and non-code files.",
+        "strings, config values and non-code files." +
+        (stats.error ? ` The last background index failed: ${stats.error}` : ""),
     },
   };
+}
+
+function startIndex(name, root) {
+  spawn(process.execPath, [__filename, "--index", name, root], {
+    detached: true,
+    stdio: "ignore",
+    windowsHide: true,
+  }).unref();
 }
 
 const PLAN_FILE = /[\\/]docs[\\/][^\\/]*plan[^\\/]*\.md$/i;
@@ -717,11 +737,10 @@ function reindex(name, cwd) {
       try {
         fs.unlinkSync(dirty);
       } catch {}
-      const result = runCli(["index", name, cwd], "", INDEX_TIMEOUT_MS);
-      if (result) {
-        try {
-          writeCodeStats(name, { indexed: true, nodes: JSON.parse(result).nodes });
-        } catch {}
+      try {
+        writeCodeStats(name, { indexed: true, nodes: JSON.parse(execCli(["index", name, cwd], "", INDEX_TIMEOUT_MS)).nodes });
+      } catch (err) {
+        writeCodeStats(name, { ...(readCodeStats(name) || {}), error: err.message });
       }
     } while (fs.existsSync(dirty));
   } finally {
@@ -767,7 +786,7 @@ function onPostToolUse(payload) {
     const cwd = payload.cwd || process.cwd();
     const name = projectName(cwd);
     const stats = readCodeStats(name);
-    if (stats && stats.indexed) reindex(name, cwd);
+    if (stats && stats.indexed) startIndex(name, cwd);
     return "";
   }
 
@@ -943,6 +962,8 @@ if (require.main === module && process.argv[2] === "--left-off") {
   try {
     writeLeftOff(process.argv[4], JSON.parse(execCli(["context", process.argv[3]], "", CONTEXT_TIMEOUT_MS)).text);
   } catch {}
+} else if (require.main === module && process.argv[2] === "--index") {
+  reindex(process.argv[3], process.argv[4]);
 } else if (require.main === module) {
   let buffer = "";
   process.stdin.setEncoding("utf8");

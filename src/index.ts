@@ -326,11 +326,12 @@ server.registerTool('code_graph', {
         relation: z.string().optional().describe("op=query: only walk edges of this relation, e.g. calls, imports"),
         offset: z.number().int().min(0).default(0).describe("op=query: skip this many nodes, to page past a truncated result"),
         root: z.string().optional().describe("op=index: absolute repo path (required)"),
-        nodes: z.array(z.any()).optional().describe("Internal: parsed nodes that mem uploads to PAM-server for op=index")
+        nodes: z.array(z.any()).optional().describe("Internal: parsed nodes that mem uploads to PAM-server for op=index"),
+        code_base: z.string().optional().describe("Internal: the uploaded code base's project name, checked against project_name")
     })
 }, async (params) => {
     if (params.op === "index" && params.nodes) {
-        return text(await storeCodeGraph(params.project_name, checkNodes(params.nodes)));
+        return text(await storeCodeGraph(params.project_name, checkNodes(params.nodes), params.code_base));
     }
     if (params.op === "index") {
         if (!params.root) throw new Error("op=index requires root (absolute repo path)");
