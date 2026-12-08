@@ -23,6 +23,7 @@ services:
       - ./init:/docker-entrypoint-initdb.d:ro
     secrets:
       - postgres_password
+      - pam_auth_db_password
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U memory -d memory"]
       interval: 15s
@@ -84,6 +85,7 @@ services:
       - >
         export PREST_JWT_KEY="$$(cat /run/secrets/prest_jwt_key)";
         export PAM_SERVER_KEY="$$(cat /run/secrets/pam_server_key)";
+        export PAM_AUTH_DATABASE_URL="postgres://pam_auth:$$(cat /run/secrets/pam_auth_db_password)@postgres:5432/memory";
         exec node dist/server/index.js
     environment:
       - MEMORY_BACKEND=postgres
@@ -93,6 +95,7 @@ services:
       - VECTOR_DIM=768
       - EMBEDDING_PROVIDER=onnx
       - PAM_ADMIN_USER=${PAM_ADMIN_USER:-}
+      - PAM_PUBLIC_URL=${PAM_PUBLIC_URL:-http://localhost:8000}
     ports:
       - "127.0.0.1:8000:8000"
     volumes:
@@ -100,8 +103,12 @@ services:
     secrets:
       - prest_jwt_key
       - pam_server_key
+      - pam_auth_db_password
     depends_on:
-      - prest
+      postgres:
+        condition: service_healthy
+      prest:
+        condition: service_started
     cpus: "1.0"
     mem_limit: 1g
     mem_reservation: 512m
@@ -114,3 +121,5 @@ secrets:
     file: ./secrets/prest_jwt_key.txt
   pam_server_key:
     file: ./secrets/pam_server_key.txt
+  pam_auth_db_password:
+    file: ./secrets/pam_auth_db_password.txt

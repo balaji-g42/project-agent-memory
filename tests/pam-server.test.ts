@@ -197,7 +197,7 @@ live('pam-server over HTTP', () => {
 
 describe('pam-server serve --skip-migrate', () => {
     const bin = path.resolve('dist', 'server', 'index.js');
-    const env = { ...process.env, MEMORY_BACKEND: 'postgres', PREST_URL: 'http://127.0.0.1:9', PORT: '18788', PAM_SERVER_KEY: KEY };
+    const env = { ...process.env, MEMORY_BACKEND: 'postgres', PREST_URL: 'http://127.0.0.1:9', PORT: '18788', PAM_SERVER_KEY: KEY, PAM_AUTH_DATABASE_URL: '' };
     const start = (args: string[]) => new Promise<string>(resolve => {
         const child = spawn('node', [bin, ...args], { env, stdio: ['ignore', 'ignore', 'pipe'] });
         child.stderr!.on('data', chunk => { if (String(chunk).includes('listening')) { child.kill(); resolve('listening'); } });

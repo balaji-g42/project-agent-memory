@@ -7,7 +7,8 @@ import config from "../config.js";
 import { buildFlags } from "../buildFlags.js";
 import { readableContext, userContext } from "../identity.js";
 import { PERSONAL_PREFIX, denied, parseGrants, personalProject, requiredAccess, roleFor, signUserToken, verifyUserToken, type Grant } from "./auth.js";
-import { addUser, ensureAuthSchema, grantsFor, kickUser, loadKarma, revokeToken, saveKarma } from "./store.js";
+import { addUser, ensureAuthSchema, ensureUser, grantsFor, kickUser, loadKarma, revokeToken, saveKarma, userGrants } from "./store.js";
+import { AUTH_PATH, adminUser, changeTempPassword, startAdminAuth, type AdminAuth } from "./admin.js";
 import {
     DISCONNECTED_MESSAGE, FALLBACK, PRIVATE_PROJECT_MESSAGE, PRIVATE_WARNING, SYNC_FLAG,
     banMessage, banned, onHiveRead, onPrivateWrite, onPublicWrite, onSerious, onSyncRejected, setBans, standing, type KarmaState
@@ -61,18 +62,36 @@ async function serve(skipMigrate = false, port = config.PORT) {
     if (!buildFlags.bans || !buildFlags.secretScan) console.error(`pam-server benchmark build: bans ${buildFlags.bans ? "on" : "off"}, secret scan ${buildFlags.secretScan ? "on" : "off"}`);
     if (!skipMigrate) await migrate();
     const client = await connectTools();
+    let admin: AdminAuth | undefined;
+    if (process.env.PAM_AUTH_DATABASE_URL) {
+        admin = await startAdminAuth(process.env.PAM_AUTH_DATABASE_URL, key, process.env.PAM_PUBLIC_URL || `http://localhost:${port}`, config.PAM_ADMIN_USER || "admin");
+        await ensureUser(admin.admin, [{ project: "*", role: "admin" }]);
+    }
 
     const http = createServer(async (req, res) => {
         try {
+            if (admin && req.url?.startsWith(AUTH_PATH)) return void await admin.handler(req, res);
+            if (admin && req.method === "GET" && req.url === "/ui/api/admin/me") {
+                const who = await adminUser(admin, req);
+                if (!who.user) return send(res, who.status, who.reason);
+                res.writeHead(200, { "Content-Type": "application/json; charset=utf-8", "Cache-Control": "no-store" });
+                return res.end(JSON.stringify({ user: who.user }));
+            }
+            if (admin && req.method === "POST" && req.url === "/ui/api/admin/password") {
+                let body: any;
+                try { body = JSON.parse(await readBody(req)); } catch { return send(res, 400, "bad request body"); }
+                const done = await changeTempPassword(admin, req, body);
+                return send(res, done.status, done.reason || "password changed");
+            }
             if (req.method === "GET" && req.url && UI_FILES[req.url]) return await sendUiFile(res, UI_FILES[req.url]);
             if (req.method === "GET" && req.url === "/ui/api/me") {
-                const who = await authenticate(key, req, res);
+                const who = await authenticate(key, req, res, admin);
                 if (!who) return;
                 res.writeHead(200, { "Content-Type": "application/json; charset=utf-8", "Cache-Control": "no-store" });
                 return res.end(JSON.stringify({ user: who.claims.sub, projects: who.grants }));
             }
             if (req.method !== "POST" || req.url !== "/call") return send(res, 404, "POST /call only");
-            const who = await authenticate(key, req, res);
+            const who = await authenticate(key, req, res, admin);
             if (!who) return;
             const { claims, karma, grants, personal } = who;
             const now = Date.now();
@@ -147,18 +166,25 @@ async function serve(skipMigrate = false, port = config.PORT) {
     return http;
 }
 
-async function authenticate(key: string, req: IncomingMessage, res: ServerResponse) {
+async function authenticate(key: string, req: IncomingMessage, res: ServerResponse, admin?: AdminAuth) {
     const bearer = /^Bearer (\S+)$/.exec(req.headers.authorization ?? "")?.[1];
-    if (!bearer) return void send(res, 401, "missing bearer token");
     let claims: { sub: string; jti: string };
-    try {
-        claims = verifyUserToken(key, bearer);
-    } catch (error) {
-        return void send(res, 401, `invalid token: ${(error as Error).message}`);
+    if (!bearer && admin && req.headers.cookie) {
+        const who = await adminUser(admin, req);
+        if (!who.user) return void send(res, who.status, who.reason);
+        claims = { sub: who.user, jti: "" };
+    } else if (!bearer) {
+        return void send(res, 401, "missing bearer token");
+    } else {
+        try {
+            claims = verifyUserToken(key, bearer);
+        } catch (error) {
+            return void send(res, 401, `invalid token: ${(error as Error).message}`);
+        }
     }
     const karma = await loadKarma(claims.sub);
     if (karma.kicked) return void send(res, 401, `${DISCONNECTED_MESSAGE}. ${FALLBACK}`);
-    const grants = await grantsFor(claims.sub, claims.jti);
+    const grants = claims.jti ? await grantsFor(claims.sub, claims.jti) : await userGrants(claims.sub);
     if (grants.length === 0) return void send(res, 401, "token revoked or user has no roles");
     const personal = personalProject(claims.sub);
     grants.push({ project: personal, role: "rw" });
@@ -170,7 +196,9 @@ const UI_FILES: Record<string, [string, string]> = {
     "/ui": ["index.html", "text/html; charset=utf-8"],
     "/ui/": ["index.html", "text/html; charset=utf-8"],
     "/ui/app.js": ["app.js", "text/javascript; charset=utf-8"],
-    "/ui/app.css": ["app.css", "text/css; charset=utf-8"]
+    "/ui/app.css": ["app.css", "text/css; charset=utf-8"],
+    "/ui/admin.html": ["admin.html", "text/html; charset=utf-8"],
+    "/ui/admin.js": ["admin.js", "text/javascript; charset=utf-8"]
 };
 
 async function sendUiFile(res: ServerResponse, [name, type]: [string, string]): Promise<void> {

@@ -250,6 +250,7 @@ function startStack(backend: string): Env {
     fs.mkdirSync(path.join(dir, "secrets"), { recursive: true });
     secretFile(path.join(dir, "secrets", "postgres_password.txt"));
     secretFile(path.join(dir, "secrets", "pam_server_key.txt"));
+    secretFile(path.join(dir, "secrets", "pam_auth_db_password.txt"));
     const env: Env = {
         MEMORY_BACKEND: "postgres",
         PREST_URL: "http://127.0.0.1:3000",

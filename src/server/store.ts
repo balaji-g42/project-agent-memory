@@ -45,6 +45,8 @@ const TOKEN_GRANTS = `SELECT r.project, r.role FROM pam_tokens t
     JOIN pam_roles r ON r.user_name = t.user_name
     WHERE t.jti = {{sqlVal "jti"}} AND t.user_name = {{sqlVal "user"}} AND t.revoked_at IS NULL`;
 
+const USER_GRANTS = `SELECT project, role FROM pam_roles WHERE user_name = {{sqlVal "user"}}`;
+
 const KARMA_GET = `SELECT state FROM pam_karma WHERE user_name = {{sqlVal "user"}}`;
 
 const TOKEN_STATE = `SELECT jti, user_name, revoked_at FROM pam_tokens WHERE jti = {{sqlVal "jti"}}`;
@@ -58,6 +60,7 @@ export async function ensureAuthSchema(): Promise<void> {
     await registerPrestQuery(LOCATION, "token_grants", TOKEN_GRANTS);
     await registerPrestQuery(LOCATION, "token_state", TOKEN_STATE);
     await registerPrestQuery(LOCATION, "karma_get", KARMA_GET);
+    await registerPrestQuery(LOCATION, "user_grants", USER_GRANTS);
 }
 
 export async function addUser(user: string, grants: Grant[], jti: string): Promise<void> {
@@ -65,6 +68,16 @@ export async function addUser(user: string, grants: Grant[], jti: string): Promi
     for (const g of grants) await execWrite(LOCATION, "set_role", { user, project: g.project, role: g.role });
     await execWrite(LOCATION, "add_token", { jti, user });
     await saveKarma(user, emptyState());
+}
+
+export async function ensureUser(user: string, grants: Grant[]): Promise<void> {
+    await execWrite(LOCATION, "add_user", { user });
+    for (const g of grants) await execWrite(LOCATION, "set_role", { user, project: g.project, role: g.role });
+}
+
+export async function userGrants(user: string): Promise<Grant[]> {
+    const rows = await execRead(LOCATION, "user_grants", { user });
+    return rows.map(row => ({ project: String(row.project), role: row.role as Role }));
 }
 
 export async function kickUser(user: string): Promise<void> {
