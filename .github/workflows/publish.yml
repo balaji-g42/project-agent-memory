@@ -36,13 +36,11 @@ jobs:
 
       - run: node dist/server/index.js migrate
         env:
-          MEMORY_BACKEND: postgres
           PREST_URL: http://127.0.0.1:3000
           PREST_DATABASE: memory
 
       - run: npm test -- --roots '<rootDir>/tests'
         env:
-          MEMORY_BACKEND: postgres
           PREST_URL: http://127.0.0.1:3000
           PREST_DATABASE: memory
 

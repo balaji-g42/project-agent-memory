@@ -39,9 +39,6 @@ const MODIFY_KEYS: Env = {
     "prest-admin": "PREST_REGISTER_ADMIN"
 };
 const PLUGIN_OPTIONS: Env = {
-    memory_backend: "MEMORY_BACKEND",
-    qdrant_url: "QDRANT_URL",
-    qdrant_api_key: "QDRANT_API_KEY",
     postgres_url: "POSTGRES_URL",
     postgres_password: "POSTGRES_PASSWORD"
 };
@@ -203,10 +200,7 @@ function mask(value: string | undefined): string {
 function describe(env: Env): string {
     if (env.MODE === "vault") return `vault at ${env.VAULT_PATH}`;
     if (env.PAM_SERVER_URL) return `PAM-server at ${env.PAM_SERVER_URL} (token ${mask(env.PAM_TOKEN)})`;
-    if ((env.MEMORY_BACKEND || "postgres").toLowerCase() === "postgres") {
-        return `pgvector via pREST at ${env.PREST_URL} (JWT key ${mask(env.PREST_JWT_KEY)})`;
-    }
-    return `Qdrant at ${env.QDRANT_URL || "http://localhost:6333"} (API key ${mask(env.QDRANT_API_KEY)})`;
+    return `pgvector via pREST at ${env.PREST_URL} (JWT key ${mask(env.PREST_JWT_KEY)})`;
 }
 
 function run(cmd: string, args: string[], cwd?: string): number {
@@ -254,7 +248,6 @@ function startStack(backend: string): Env {
     secretFile(path.join(dir, "secrets", "pam_server_key.txt"));
     secretFile(path.join(dir, "secrets", "pam_auth_db_password.txt"));
     const env: Env = {
-        MEMORY_BACKEND: "postgres",
         PREST_URL: "http://127.0.0.1:3000",
         PREST_JWT_KEY: secretFile(path.join(dir, "secrets", "prest_jwt_key.txt")),
         PREST_DATABASE: "memory",
@@ -275,7 +268,6 @@ async function chooseStore(docker: boolean): Promise<{ env: Env; local?: string 
     if (target === "pam-server") {
         const token = opts["pam-token"];
         const env: Env = {
-            MEMORY_BACKEND: "postgres",
             PAM_SERVER_URL: await flagOr("pam-server-url", "  PAM-server URL"),
             PAM_TOKEN: typeof token === "string" ? token : await askSecret("  PAM-server token")
         };
@@ -285,7 +277,6 @@ async function chooseStore(docker: boolean): Promise<{ env: Env; local?: string 
     const key = opts["prest-jwt-key"];
     return {
         env: {
-            MEMORY_BACKEND: "postgres",
             PREST_URL: await flagOr("prest-url", "  pREST URL"),
             PREST_JWT_KEY: typeof key === "string" ? key : await askSecret("  pREST JWT key"),
             PREST_DATABASE: await flagOr("prest-database", "  pREST database", "memory"),
@@ -358,10 +349,7 @@ async function checkStore() {
 
     console.log(`\n  These collections do not match VECTOR_DIM=${config.VECTOR_DIM}: ${mismatched.join(", ")}`);
     throw new Error(
-        "Nothing was changed in the store. Set VECTOR_DIM and EMBEDDING_MODEL to the values that created these collections" +
-            (config.MEMORY_BACKEND === "qdrant"
-                ? `, or re-embed them with: npx -p project-agent-memory@${VERSION} project-agent-memory-cli migrate --all`
-                : ".")
+        "Nothing was changed in the store. Set VECTOR_DIM and EMBEDDING_MODEL to the values that created these collections."
     );
 }
 

@@ -10,7 +10,6 @@ const hookDest = path.join(home, '.claude', 'hooks', 'pam-inject.cjs').replace(/
 const hooksJson = JSON.parse(fs.readFileSync(path.resolve('hooks', 'hooks.json'), 'utf8')).hooks as Record<string, any[]>;
 
 let setup: typeof import('../src/setup.js');
-let init: typeof import('../src/init.js');
 
 const readSettings = () => JSON.parse(fs.readFileSync(settingsFile, 'utf8'));
 
@@ -19,7 +18,6 @@ beforeAll(async () => {
     process.env.USERPROFILE = home;
     jest.spyOn(os, 'homedir').mockReturnValue(home);
     setup = await import('../src/setup.js');
-    init = await import('../src/init.js');
 });
 
 afterAll(() => {
@@ -86,16 +84,5 @@ describe('mergeSettings', () => {
         const before = readSettings();
         setup.mergeSettings();
         expect(readSettings()).toEqual(before);
-    });
-});
-
-describe('qdrantPort', () => {
-    it.each([
-        ['http://qdrant.lan', 80],
-        ['https://abc.cloud.qdrant.io', 443],
-        ['http://localhost:6333', 6333],
-        ['https://host.example:6333', 6333]
-    ])('%s -> %i', (url, port) => {
-        expect(init.qdrantPort(url as string)).toBe(port);
     });
 });

@@ -20,7 +20,6 @@ import {
 } from "../hiveConstants.js";
 import {
     archiveDeleted,
-    archiveSuperseded,
     bankExists,
     casFilter,
     conflictMessage,
@@ -351,7 +350,6 @@ async function listMemory(projectName: string, memoryType: string | null = null,
     mustFilter.push(...metadataFilterClauses(metadataFilter), ...authorClauses(filters.author));
 
     const points: any[] = [];
-    const newestFirst = config.MEMORY_BACKEND === "postgres";
     let offset: string | number | null | undefined;
     do {
         const page = await client.scroll(collectionName, {
@@ -363,7 +361,7 @@ async function listMemory(projectName: string, memoryType: string | null = null,
         });
         points.push(...page.points);
         offset = page.next_page_offset;
-        if (newestFirst && points.filter((point: any) => !String(point.payload?.content ?? "").startsWith(PLACEHOLDER_PREFIX)).length >= limit) break;
+        if (points.filter((point: any) => !String(point.payload?.content ?? "").startsWith(PLACEHOLDER_PREFIX)).length >= limit) break;
     } while (offset != null);
 
     return sinceOnly(points
@@ -536,7 +534,6 @@ async function updateMemory(projectName: string, memoryId: string, content?: str
             ...(foreign ? { previous: snapshotOf(previousPayload) } : {})
         }, previousPayload);
 
-        await archiveSuperseded(projectName, pointId, previous.vector as number[], previousPayload);
         await client.upsert(collectionName, {
             wait: true,
             update_mode: "update_only",
@@ -1074,7 +1071,7 @@ async function initializeWorkspace(projectName: string, workspaceInfo: Workspace
             initialized: true
         };
     } catch (error) {
-        // Fallback: return workspace structure without storing when Qdrant is unavailable
+        // Fallback: return workspace structure without storing when the database is unavailable
         const workspaceStructure: WorkspaceStructure = {
             projectName,
             detectedFiles: workspaceInfo.files || [],
@@ -1088,7 +1085,7 @@ async function initializeWorkspace(projectName: string, workspaceInfo: Workspace
             workspaceId: null,
             structure: workspaceStructure,
             initialized: false,
-            error: "Qdrant unavailable"
+            error: "memory database unavailable"
         };
     }
 }
@@ -1233,12 +1230,12 @@ async function exportMemoryToMarkdown(projectName: string, memoryTypes: MemoryTy
         // Convert to markdown
         return convertToMarkdown(exportData);
     } catch (error) {
-        // Fallback: return basic markdown when Qdrant is unavailable
+        // Fallback: return basic markdown when the database is unavailable
         const exportData: ExportData = {
             projectName,
             exportDate: new Date().toISOString(),
             sections: {
-                error: "Qdrant database unavailable for export"
+                error: "memory database unavailable for export"
             }
         };
 

@@ -81,7 +81,6 @@ async function connectTools() {
 
 async function serve(skipMigrate = false, port = config.PORT) {
     const key = serverKey();
-    if (config.MEMORY_BACKEND !== "postgres") throw new Error("pam-server needs MEMORY_BACKEND=postgres");
     setBans(buildFlags.bans);
     if (!buildFlags.bans || !buildFlags.secretScan) console.error(`pam-server benchmark build: bans ${buildFlags.bans ? "on" : "off"}, secret scan ${buildFlags.secretScan ? "on" : "off"}`);
     if (!skipMigrate) await migrate();

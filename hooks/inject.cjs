@@ -52,10 +52,7 @@ function memorySetup() {
   const file = readConfigFile();
   const mode = (setting(file, "MODE") || (process.env.CLAUDE_PLUGIN_ROOT ? "plugin" : "mcp")).toLowerCase();
   const prefix = mode === "plugin" ? "mcp__plugin_pam_mem__" : "mcp__mem__";
-  const backend =
-    (setting(file, "MEMORY_BACKEND") || "postgres").toLowerCase() === "postgres"
-      ? `pgvector via pREST at ${hostOf(setting(file, "PREST_URL"))}`
-      : `Qdrant at ${hostOf(setting(file, "QDRANT_URL") || "http://localhost:6333")}`;
+  const backend = `pgvector via pREST at ${hostOf(setting(file, "PREST_URL"))}`;
   return { mode, prefix, backend, personal: personalProject(setting(file, "PAM_TOKEN")) };
 }
 
@@ -516,7 +513,7 @@ PLUGIN UPDATE: project-agent-memory ${cache.latest} is available on npm (install
 }
 
 function isConfigured() {
-  return fs.existsSync(CONFIG_FILE) || Boolean(process.env.MEMORY_BACKEND || process.env.MODE);
+  return fs.existsSync(CONFIG_FILE) || Boolean(process.env.PREST_URL || process.env.PAM_SERVER_URL || process.env.MODE);
 }
 
 function setupNote() {

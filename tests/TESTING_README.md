@@ -1,8 +1,8 @@
 # Testing
 
-`tests/all-tools.test.ts` is a Jest suite that drives the built server over stdio via the MCP SDK client and exercises all 7 v3 tools against a real backend (Qdrant or Postgres — whichever `MEMORY_BACKEND` selects). There are no mocks; every test is a real round trip through the server.
+`tests/all-tools.test.ts` is a Jest suite that drives the built server over stdio via the MCP SDK client and exercises all 7 v3 tools against a real Postgres/pgvector backend through pREST. There are no mocks; every test is a real round trip through the server.
 
-All rows are written under project name `project-agent-memory-test` (plus `project-agent-memory-test-isolation` for the isolation check), so a run never touches production data. Nothing deletes these test collections afterward — drop them manually if you want a clean slate (`memory_bank_project-agent-memory-test*` in Qdrant, or the matching rows in Postgres' `memory_points`/`memory_collections`).
+All rows are written under project name `project-agent-memory-test` (plus `project-agent-memory-test-isolation` for the isolation check), so a run never touches production data. Nothing deletes these test collections afterward — drop them manually if you want a clean slate (the matching rows in Postgres' `memory_points`/`memory_collections`).
 
 ## Running
 
@@ -13,15 +13,9 @@ npm test
 
 `npm test` runs Jest, which spawns `dist/index.js`, so a build must exist first. The suite reads the same `.env` the server would (via the server's own `dotenv/config`), with `VECTOR_DIM`, `EMBEDDING_PROVIDER`, and `EMBEDDING_MODEL` pinned in `tests/all-tools.test.ts` to `768` / `onnx` / `nomic-ai/nomic-embed-text-v1.5` so results are deterministic regardless of local `.env` overrides.
 
-### Against Qdrant (default)
+### Backend
 
-Set `QDRANT_URL` (and `QDRANT_API_KEY` if needed) in `.env`, `MEMORY_BACKEND=qdrant` or unset, then `npm test`.
-
-### Against Postgres/pgvector
-
-Set `MEMORY_BACKEND=postgres` and `POSTGRES_URL`/`POSTGRES_PASSWORD` in `.env`, then `npm test`. Schema is created automatically on first connect.
-
-To run both in one session, edit `.env` between runs (or export the vars inline before `npm test`) — there's no dual-backend test runner, since the point is to verify the two backends behave identically under one shared suite.
+Set `PREST_URL` and `PREST_JWT_KEY` in `.env`, then `npm test`. Schema is created automatically on first connect.
 
 ## What is covered
 

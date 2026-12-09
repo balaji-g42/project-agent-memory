@@ -8,8 +8,8 @@
         "project-agent-memory@3.4.4"
       ],
       "env": {
-        "QDRANT_URL": "${env:QDRANT_URL}",
-        "QDRANT_API_KEY": "${env:QDRANT_API_KEY}",
+        "PREST_URL": "${env:PREST_URL}",
+        "PREST_JWT_KEY": "${env:PREST_JWT_KEY}",
         "EMBEDDING_PROVIDER": "onnx",
         "EMBEDDING_MODEL": "nomic-ai/nomic-embed-text-v1.5",
         "VECTOR_DIM": "768",

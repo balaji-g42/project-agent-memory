@@ -16,10 +16,7 @@ export interface Config {
     ONNX_DTYPE: string;
     OPENAI_BASE_URL: string;
     OPENAI_API_KEY: string;
-    QDRANT_URL: string;
-    QDRANT_API_KEY: string | null;
     POOL_SIZE: number;
-    MEMORY_BACKEND: string;
     POSTGRES_URL: string;
     POSTGRES_PASSWORD: string | null;
     PREST_URL: string | null;
@@ -40,12 +37,6 @@ export interface Config {
 export interface CacheItem<T> {
     value: T;
     expiry: number;
-}
-
-export interface QdrantPoint {
-    id: string;
-    vector: number[];
-    payload: Record<string, any>;
 }
 
 type FilterClause = { key: string; match: { value?: any; any?: any[] } };

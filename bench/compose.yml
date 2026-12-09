@@ -90,7 +90,6 @@ services:
         export PAM_SERVER_KEY="$$(cat /run/secrets/pam_server_key)";
         exec node dist/server/index.js serve --skip-migrate
     environment:
-      - MEMORY_BACKEND=postgres
       - PREST_URL=http://prest:3000
       - PREST_DATABASE=memory
       - PORT=8000

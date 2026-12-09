@@ -63,9 +63,6 @@ const config: Config = {
     ONNX_DTYPE: setting("ONNX_DTYPE") || "q8",
     OPENAI_BASE_URL: setting("OPENAI_BASE_URL") || "https://api.openai.com/v1",
     OPENAI_API_KEY: setting("OPENAI_API_KEY") || "",
-    QDRANT_URL: setting("QDRANT_URL") || "http://localhost:6333",
-    QDRANT_API_KEY: setting("QDRANT_API_KEY") || null,
-    MEMORY_BACKEND: (setting("MEMORY_BACKEND") || "postgres").toLowerCase(),
     POSTGRES_URL: setting("POSTGRES_URL") || "postgresql://postgres@localhost:5432/memory",
     POSTGRES_PASSWORD: setting("POSTGRES_PASSWORD") || null,
     PREST_URL: setting("PREST_URL") || null,
@@ -78,7 +75,7 @@ const config: Config = {
     PAM_ADMIN_USER: setting("PAM_ADMIN_USER") || null,
     PREST_DATABASE: setting("PREST_DATABASE") || "memory",
     // Performance optimization settings
-    POOL_SIZE: parseInt(setting("POOL_SIZE") || setting("QDRANT_POOL_SIZE") || "10"),
+    POOL_SIZE: parseInt(setting("POOL_SIZE") || "10"),
     CACHE_TTL_SECONDS: parseInt(setting("CACHE_TTL_SECONDS") || "300"), // 5 minutes default
     EMBEDDING_CACHE_SIZE: parseInt(setting("EMBEDDING_CACHE_SIZE") || "1000"),
     QUERY_CACHE_SIZE: parseInt(setting("QUERY_CACHE_SIZE") || "500"),

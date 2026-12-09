@@ -96,7 +96,7 @@ git clone https://github.com/balaji-g42/project-agent-memory
 claude --plugin-dir ./project-agent-memory
 ```
 
-The server, the CLI and the hooks read their settings from `~/mcp/project-agent-memory/config.json` (keys match the environment variables below, e.g. `{"MEMORY_BACKEND": "postgres", "PREST_URL": "...", "PREST_JWT_KEY": "..."}`). A non-empty environment variable overrides the file; defaults apply when neither is set. Validate the manifest any time with `claude plugin validate .`.
+The server, the CLI and the hooks read their settings from `~/mcp/project-agent-memory/config.json` (keys match the environment variables below, e.g. `{"PREST_URL": "...", "PREST_JWT_KEY": "..."}`). A non-empty environment variable overrides the file; defaults apply when neither is set. Validate the manifest any time with `claude plugin validate .`.
 
 Includes: `.mcp.json` (server registration), `skill/` (agent skill), `hooks/` (`SessionStart` / `PostToolUse` / `Stop`), `commands/memory-sync.md` (`/memory-sync`).
 
@@ -109,7 +109,6 @@ PAM stores memories in PostgreSQL with the `vector` (pgvector) extension. The se
 `setup` with the Local store starts both in Docker from [`stack/pgvector/compose.yml`](stack/pgvector/compose.yml), copied to `~/mcp/project-agent-memory/stack/pgvector/` with generated secrets. To run your own store, use that file as the template. Point PAM at it with:
 
 ```env
-MEMORY_BACKEND=postgres
 PREST_URL=http://localhost:3000
 PREST_JWT_KEY=change-me
 PREST_REGISTER_ADMIN=admin
@@ -146,7 +145,6 @@ Rotate `PREST_JWT_KEY` once every client uses PAM-server: write a new key to `se
 Settings live in `~/mcp/project-agent-memory/config.json`, which `setup` writes. Keys match the names below. Minimum - everything else has a working default:
 
 ```env
-MEMORY_BACKEND=postgres
 PREST_URL=http://localhost:3000
 PREST_JWT_KEY=change-me
 ```
@@ -154,7 +152,6 @@ PREST_JWT_KEY=change-me
 Common settings:
 
 ```env
-MEMORY_BACKEND=postgres
 POOL_SIZE=10
 
 PREST_URL=http://localhost:3000
@@ -256,7 +253,7 @@ The hooks only act on the graph after a first `op=index`.
 
 `skill/migrate-qdrant-to-pgvector.mjs` is a one-time, one-way copy of every point in a Qdrant collection into the Postgres backend's schema, through the same pREST endpoint the server itself uses. Use it once if you have memory in Qdrant from an older setup or from `memory-qdrant-mcp` v2.x.
 
-The script copies vectors as they are, it does not re-embed. If the Qdrant data came from another embedding model, re-embed it in Qdrant first with `MEMORY_BACKEND=qdrant QDRANT_URL=<url> npx -p project-agent-memory project-agent-memory-cli migrate <project_name> --dry-run` (then without `--dry-run`); otherwise old and new entries rank wrong against each other.
+The script copies vectors as they are, it does not re-embed. Copy only data made with the same embedding model as the target (`EMBEDDING_MODEL`, `VECTOR_DIM`); otherwise old and new entries rank wrong against each other.
 
 ```bash
 node skill/migrate-qdrant-to-pgvector.mjs --project project-agent-memory \
@@ -303,7 +300,7 @@ npm run build
 npm test
 ```
 
-`tests/hive.test.ts` covers cross-project access (`MEMORY_BACKEND=postgres` with `PREST_URL`).
+`tests/hive.test.ts` covers cross-project access (needs `PREST_URL`).
 
 Smoke test over stdio:
 
@@ -333,7 +330,7 @@ project-agent-memory/
 │   ├── embeddings.ts         # Provider factory
 │   ├── embeddings/           # onnx, openaiCompatible, geminiVertex, openrouter, providerBase
 │   ├── backends/
-│   │   ├── prest.ts          # Qdrant-client-shaped shim over Postgres/pgvector via pREST
+│   │   ├── prest.ts          # vector store client over Postgres/pgvector via pREST
 │   │   └── postgres.ts
 │   ├── codegraph/            # tree-sitter extraction and per-language queries
 │   └── mcp_tools/

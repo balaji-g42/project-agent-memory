@@ -1,7 +1,7 @@
 {
   "name": "pam",
   "displayName": "PAM - Project Agent Memory",
-  "description": "Persistent, semantically searchable agent memory backed by Qdrant or PostgreSQL/pgvector, with memory-first session hooks and a mandatory commit-logging Stop hook.",
+  "description": "Persistent, semantically searchable agent memory backed by PostgreSQL/pgvector, with memory-first session hooks and a mandatory commit-logging Stop hook.",
   "version": "3.4.4",
   "author": { "name": "Balaji.G" },
   "homepage": "https://github.com/balaji-g42/project-agent-memory",
@@ -11,7 +11,7 @@
   "supportUrl": "https://github.com/balaji-g42/project-agent-memory/issues",
   "privacyPolicyUrl": "https://github.com/balaji-g42/project-agent-memory/blob/master/PRIVACY.md",
   "termsOfServiceUrl": "https://github.com/balaji-g42/project-agent-memory/blob/master/LICENSE",
-  "keywords": ["memory", "mcp", "qdrant", "pgvector", "context"],
+  "keywords": ["memory", "mcp", "pgvector", "context"],
   "icon": "./assets/icon.png",
   "skills": "./skill/",
   "userConfig": {

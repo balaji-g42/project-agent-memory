@@ -51,7 +51,7 @@ async function call(tool: string, json: string): Promise<string> {
 
 async function main() {
     const [command, projectName, arg] = process.argv.slice(2);
-    if (!projectName) throw new Error("Usage: project-agent-memory-cli <recall|context|index|stats> <project_name> [root]\n       project-agent-memory-cli call <tool_name> ['<json arguments>' | stdin]\n       project-agent-memory-cli migrate <project_name|--all> [--dry-run] [--resume]\n       project-agent-memory-cli upgrade --all [--dry-run] [--private a,b]");
+    if (!projectName) throw new Error("Usage: project-agent-memory-cli <recall|context|index|stats> <project_name> [root]\n       project-agent-memory-cli call <tool_name> ['<json arguments>' | stdin]\n       project-agent-memory-cli upgrade --all [--dry-run] [--private a,b]");
 
     if (command === "call") {
         process.stdout.write(await call(projectName, arg ?? await readStdin()));
@@ -71,11 +71,6 @@ async function main() {
         const remote = await remoteCodeGraph({ project_name: projectName, op: "stats" });
         const { codeGraphStats } = await import("./mcp_tools/codeGraph.js");
         process.stdout.write(remote ?? JSON.stringify(await codeGraphStats(projectName)));
-    } else if (command === "migrate") {
-        const { migrate } = await import("./migrate.js");
-        const flags = process.argv.slice(4);
-        const result = await migrate(projectName, { dryRun: flags.includes("--dry-run"), resume: flags.includes("--resume") });
-        process.stdout.write(JSON.stringify(result, null, 2));
     } else if (command === "upgrade") {
         const { upgradeProjects } = await import("./hive.js");
         const flags = process.argv.slice(4);

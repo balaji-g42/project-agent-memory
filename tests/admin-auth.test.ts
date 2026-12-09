@@ -4,7 +4,7 @@ import { createHmac } from 'crypto';
 import { homedir } from 'os';
 import path from 'path';
 
-const live = process.env.MEMORY_BACKEND === 'postgres' && process.env.PREST_URL && process.env.PAM_AUTH_DATABASE_URL ? describe : describe.skip;
+const live = process.env.PREST_URL && process.env.PAM_AUTH_DATABASE_URL ? describe : describe.skip;
 
 function totp(secret: string, at = Date.now()): string {
     const alphabet = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ234567';

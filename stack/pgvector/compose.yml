@@ -88,7 +88,6 @@ services:
         export PAM_AUTH_DATABASE_URL="postgres://pam_auth:$$(cat /run/secrets/pam_auth_db_password)@postgres:5432/memory";
         exec node dist/server/index.js
     environment:
-      - MEMORY_BACKEND=postgres
       - PREST_URL=http://prest:3000
       - PREST_DATABASE=memory
       - PORT=8000

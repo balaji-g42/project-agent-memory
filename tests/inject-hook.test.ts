@@ -334,7 +334,7 @@ describe('not set up (no config.json)', () => {
     const bare = (payload: Record<string, any>, extra: Record<string, string> = {}) => {
         fs.renameSync(configFile, `${configFile}.off`);
         try {
-            return run(payload, { MEMORY_BACKEND: '', ...extra });
+            return run(payload, { PREST_URL: '', PAM_SERVER_URL: '', ...extra });
         } finally {
             if (fs.existsSync(configFile)) fs.rmSync(configFile);
             fs.renameSync(`${configFile}.off`, configFile);
@@ -356,7 +356,7 @@ describe('not set up (no config.json)', () => {
         fs.renameSync(configFile, `${configFile}.off`);
         try {
             run({ hook_event_name: 'SessionStart', cwd: project }, {
-                MEMORY_BACKEND: '', CLAUDE_PLUGIN_OPTION_STORE: 'cloud', CLAUDE_PLUGIN_OPTION_PREST_URL: 'http://127.0.0.1:1',
+                PREST_URL: '', PAM_SERVER_URL: '', CLAUDE_PLUGIN_OPTION_STORE: 'cloud', CLAUDE_PLUGIN_OPTION_PREST_URL: 'http://127.0.0.1:1',
                 CLAUDE_PLUGIN_OPTION_PREST_JWT_KEY: 'k', CLAUDE_PLUGIN_OPTION_PREST_DATABASE: '${user_config.prest_database}'
             });
             seeded = fs.readFileSync(configFile, 'utf8');
@@ -364,7 +364,7 @@ describe('not set up (no config.json)', () => {
             fs.rmSync(configFile, { force: true });
             fs.renameSync(`${configFile}.off`, configFile);
         }
-        expect(JSON.parse(seeded)).toMatchObject({ MEMORY_BACKEND: 'postgres', PREST_URL: 'http://127.0.0.1:1', PREST_JWT_KEY: 'k', PREST_DATABASE: 'memory', PREST_REGISTER_ADMIN: 'admin' });
+        expect(JSON.parse(seeded)).toMatchObject({ PREST_URL: 'http://127.0.0.1:1', PREST_JWT_KEY: 'k', PREST_DATABASE: 'memory', PREST_REGISTER_ADMIN: 'admin' });
     });
 
     it.each([
@@ -374,7 +374,7 @@ describe('not set up (no config.json)', () => {
         let written = true;
         fs.renameSync(configFile, `${configFile}.off`);
         try {
-            expect(run({ hook_event_name: 'SessionStart', cwd: project }, { MEMORY_BACKEND: '', ...extra })).toContain('PAM IS NOT SET UP');
+            expect(run({ hook_event_name: 'SessionStart', cwd: project }, { PREST_URL: '', PAM_SERVER_URL: '', ...extra })).toContain('PAM IS NOT SET UP');
             written = fs.existsSync(configFile);
         } finally {
             fs.rmSync(configFile, { force: true });

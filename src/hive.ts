@@ -10,8 +10,7 @@ import {
     SETTINGS_TYPE,
     archiveName,
     bankName,
-    settingsPointId,
-    supersededPointId
+    settingsPointId
 } from "./hiveConstants.js";
 
 export type Visibility = "public" | "private";
@@ -152,20 +151,6 @@ export function snapshotOf(payload: Record<string, any>) {
         written_by_user: payload.written_by_user ?? null,
         timestamp: payload.timestamp
     };
-}
-
-export async function archiveSuperseded(project: string, memoryId: string | number, vector: number[], payload: Record<string, any>): Promise<void> {
-    if (config.MEMORY_BACKEND === "postgres") return;
-    const name = await ensureArchive(project);
-    const { previous: _drop, ...rest } = payload;
-    await client.upsert(name, {
-        wait: true,
-        points: [{
-            id: supersededPointId(String(memoryId), versionOf(payload)),
-            vector,
-            payload: { ...rest, kind: "superseded", of: String(memoryId), archived_at: new Date().toISOString() }
-        }]
-    });
 }
 
 export async function archiveDeleted(project: string, deletedBy: string, memoryId: string | number, vector: number[], payload: Record<string, any>): Promise<void> {

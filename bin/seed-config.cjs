@@ -14,7 +14,6 @@ function seedConfig(answers, version) {
   if (a.STORE !== "cloud" || !a.PREST_URL || !a.PREST_JWT_KEY || fs.existsSync(CONFIG_FILE)) return false;
   fs.mkdirSync(path.dirname(CONFIG_FILE), { recursive: true });
   const config = {
-    MEMORY_BACKEND: "postgres",
     PREST_URL: a.PREST_URL,
     PREST_JWT_KEY: a.PREST_JWT_KEY,
     PREST_DATABASE: a.PREST_DATABASE || "memory",

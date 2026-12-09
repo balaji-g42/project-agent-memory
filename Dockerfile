@@ -8,7 +8,7 @@ RUN npm run build
 
 FROM node:24-slim
 WORKDIR /app
-ENV NODE_ENV=production MEMORY_BACKEND=postgres PORT=8000 ONNX_MODEL_CACHE_DIR=/models ONNXRUNTIME_NODE_INSTALL_CUDA=skip
+ENV NODE_ENV=production PORT=8000 ONNX_MODEL_CACHE_DIR=/models ONNXRUNTIME_NODE_INSTALL_CUDA=skip
 COPY package.json package-lock.json ./
 RUN npm ci --omit=dev && npm cache clean --force
 COPY --from=build /app/dist ./dist

@@ -22,7 +22,6 @@ describe('cli recall deadline', () => {
     it('gives up after 6 s with a reason when the backend never answers', async () => {
         const env = {
             ...process.env,
-            MEMORY_BACKEND: 'postgres',
             PREST_URL: url,
             PREST_JWT_KEY: 'x',
             EMBEDDING_PROVIDER: 'openai',

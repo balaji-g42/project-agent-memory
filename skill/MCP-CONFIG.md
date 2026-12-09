@@ -10,7 +10,7 @@ npx -y project-agent-memory
 
 On Linux x64, set `ONNXRUNTIME_NODE_INSTALL_CUDA=skip` in the shell or in the MCP server's `env`. PAM embeds on the CPU, and without it `onnxruntime-node` tries to download a GPU add-on whose link is gone, so the install fails.
 
-You need a reachable Qdrant, or a Postgres/pgvector instance sitting behind a pREST instance. Everything else has a working default.
+You need a Postgres/pgvector instance sitting behind a pREST instance. Everything else has a working default.
 
 ## Environment variables
 
@@ -18,19 +18,11 @@ You need a reachable Qdrant, or a Postgres/pgvector instance sitting behind a pR
 
 | Variable | Default | Description |
 |----------|---------|-------------|
-| `MEMORY_BACKEND` | `postgres` | `postgres` or `qdrant` |
-| `POOL_SIZE` | `10` | Client pool size, applies to the selected backend |
-
-### Qdrant
-
-| Variable | Default | Description |
-|----------|---------|-------------|
-| `QDRANT_URL` | `http://localhost:6333` | Qdrant endpoint |
-| `QDRANT_API_KEY` | unset | Required by Qdrant Cloud, ignored locally |
+| `POOL_SIZE` | `10` | Client pool size |
 
 ### Postgres / pgvector (via pREST)
 
-`MEMORY_BACKEND=postgres` talks to Postgres through [pREST](https://prest.dev), not a direct connection.
+PAM talks to Postgres through [pREST](https://prest.dev), not a direct connection.
 
 | Variable | Default | Description |
 |----------|---------|-------------|
@@ -58,7 +50,7 @@ Requires the `vector` extension. Tables `memory_collections` and `memory_points`
 
 `VECTOR_DIM` must be less than or equal to the dimension your embedding model produces. Larger vectors are truncated to `VECTOR_DIM` and re-normalized (Matryoshka-style, which `nomic-embed-text-v1.5` is trained for); a value larger than the model's output is an error, not a pad.
 
-**Changing `VECTOR_DIM` destroys data.** On the next call the server sees the size mismatch, warns on stderr, deletes the project collection and recreates it empty.
+**Changing `VECTOR_DIM` on an existing project fails.** The server sees the size mismatch, throws, and changes nothing. Set `VECTOR_DIM` back to the stored size to keep using the collection.
 
 ### Embeddings
 
@@ -135,7 +127,8 @@ Long text is summarized before embedding when it exceeds the chunking threshold.
       "command": "npx",
       "args": ["-y", "project-agent-memory@3.4.4"],
       "env": {
-        "QDRANT_URL": "http://localhost:6333"
+        "PREST_URL": "http://localhost:3000",
+        "PREST_JWT_KEY": "your_prest_jwt_key"
       }
     }
   }
@@ -144,7 +137,7 @@ Long text is summarized before embedding when it exceeds the chunking threshold.
 
 That is the whole minimum config: ONNX embeddings and `VECTOR_DIM=768` are the defaults.
 
-### With a remote Qdrant and a hosted embedding provider
+### With a remote pREST and a hosted embedding provider
 
 ```json
 {
@@ -153,8 +146,8 @@ That is the whole minimum config: ONNX embeddings and `VECTOR_DIM=768` are the d
       "command": "npx",
       "args": ["-y", "project-agent-memory@3.4.4"],
       "env": {
-        "QDRANT_URL": "https://your-cluster.qdrant.io",
-        "QDRANT_API_KEY": "your_key",
+        "PREST_URL": "https://your-prest-host",
+        "PREST_JWT_KEY": "your_prest_jwt_key",
         "EMBEDDING_PROVIDER": "openai",
         "OPENAI_API_KEY": "sk-...",
         "EMBEDDING_MODEL": "text-embedding-3-small",
@@ -173,7 +166,10 @@ That is the whole minimum config: ONNX embeddings and `VECTOR_DIM=768` are the d
     "mem": {
       "command": "node",
       "args": ["D:/WorkFolder/project-agent-memory/dist/index.js"],
-      "env": { "QDRANT_URL": "http://localhost:6333" }
+      "env": {
+        "PREST_URL": "http://localhost:3000",
+        "PREST_JWT_KEY": "your_prest_jwt_key"
+      }
     }
   }
 }
@@ -181,19 +177,13 @@ That is the whole minimum config: ONNX embeddings and `VECTOR_DIM=768` are the d
 
 Run `npm run build` first.
 
-## Qdrant
-
-```bash
-docker run -p 6333:6333 -v ./qdrant_storage:/qdrant/storage qdrant/qdrant
-```
-
 ## Troubleshooting
 
 | Symptom | Cause | Fix |
 |---------|-------|-----|
 | `Invalid VECTOR_DIM=...` at startup | Non-integer or out of 1-4096 | Correct the value |
 | `VECTOR_DIM=N exceeds the M dimensions produced by...` | Asked for more dimensions than the model emits | Set `VECTOR_DIM=M` or pick a larger model |
-| Warning that the collection is being recreated | `VECTOR_DIM` differs from the stored collection | Revert `VECTOR_DIM` to the size named in the warning to keep the data |
+| `Collection ... has vector size N but VECTOR_DIM=M` | `VECTOR_DIM` differs from the stored collection | Set `VECTOR_DIM=N`, the size named in the error |
 | `Unknown EMBEDDING_PROVIDER=...` | Typo, or a v2 provider name (`fastembed`, `ollama`) | Use `onnx`, `openai`, `gemini` or `openrouter`; for Ollama use `openai` with `OPENAI_BASE_URL=http://localhost:11434/v1` |
 | Long pause on the first memory call | ONNX model downloading | Expected once; it is cached under `ONNX_MODEL_CACHE_DIR` |
 | Search returns nothing relevant | Collection was written with a different embedding model | Vectors from two models are not comparable - re-create the entries under one provider |
