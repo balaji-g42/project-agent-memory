@@ -3,6 +3,8 @@ import { spawn, type ChildProcess } from 'child_process';
 import { createHmac } from 'crypto';
 import { homedir } from 'os';
 import path from 'path';
+import { loadKarma, saveKarma } from '../src/server/store.js';
+import { emptyState } from '../src/server/karma.js';
 
 const live = process.env.PREST_URL && process.env.PAM_AUTH_DATABASE_URL ? describe : describe.skip;
 
@@ -235,6 +237,36 @@ live('admin sign-in with Better Auth', () => {
         expect((await request('/ui/api/console/admin/requests/resolve', { id: open[0].id, status: 'done' })).status).toBe(200);
         expect((await request('/ui/api/console/admin/requests/resolve', { id: open[0].id, status: 'done' })).status).toBe(409);
 
+        await request('/ui/api/console/admin/delete', { name });
+    }, 60000);
+
+    it('shows a ban to the user, takes a ban-lift request, and lets the admin reset the ban', async () => {
+        const name = `t-ban-${Date.now()}`;
+        const mine = new Map<string, string>();
+        const as = (route: string, body?: unknown) => request(route, body, true, mine);
+        const first = JSON.parse((await request('/ui/api/console/admin/users', { name, generate: true, grants: [{ project: 'pam-test-user', role: 'r' }] })).text).password;
+        await as('/api/auth/sign-in/username', { username: name, password: first });
+        await as('/ui/api/console/password', { currentPassword: first, newPassword: 'A-user-password-1' });
+
+        const until = Date.now() + 3600000;
+        await saveKarma(name, { ...emptyState(), bansServed: 1, banUntil: until });
+        expect(JSON.parse((await as('/ui/api/console/me')).text).banned_until).toBe(until);
+        expect((await as('/ui/api/console/admin/graph/projects')).status).toBe(200);
+
+        expect((await as('/ui/api/console/admin/me/request', { message: 'please lift' })).status).toBe(200);
+        expect((await as('/ui/api/console/admin/me/request', { message: 'please lift it now' })).status).toBe(200);
+        const open = JSON.parse((await request('/ui/api/console/admin/requests')).text).rows.filter((r: any) => r.user_name === name && r.status === 'open');
+        expect(open).toHaveLength(1);
+        expect(open[0]).toMatchObject({ kind: 'ban-lift', message: 'please lift it now' });
+
+        expect((await as('/ui/api/console/admin/ban/reset', { name })).status).toBe(403);
+        expect((await request('/ui/api/console/admin/ban/reset', { name })).status).toBe(200);
+        expect((await request('/ui/api/console/admin/ban/reset', { name })).status).toBe(409);
+        expect(JSON.parse((await as('/ui/api/console/me')).text).banned_until).toBeNull();
+        expect(await loadKarma(name)).toMatchObject({ bansServed: 1, banUntil: null, banSerious: false });
+        expect((await as('/ui/api/console/admin/me/request', { message: 'again' })).status).toBe(409);
+
+        expect((await request('/ui/api/console/admin/requests/resolve', { id: open[0].id, status: 'done' })).status).toBe(200);
         await request('/ui/api/console/admin/delete', { name });
     }, 60000);
 });
