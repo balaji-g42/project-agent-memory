@@ -26,6 +26,8 @@ import {
     foreignFilter,
     isVisibleToForeign,
     assertNoSecret,
+    assertNoBulkShrink,
+    stripPrivate,
     projectVisibility,
     scrollAll,
     snapshotOf,
@@ -132,6 +134,7 @@ interface UpdateOptions {
     caller?: string;
     expectedVersion?: number;
     isPrivate?: boolean;
+    force?: boolean;
 }
 
 interface GraphEdgeInput {
@@ -437,6 +440,7 @@ async function createMemory(
     isPrivate?: boolean,
     links: { to_id: string; relation: string }[] = []
 ): Promise<{ ids: string[]; similar?: { id: string | number; score: number }; related: NearEntry[]; linked: { to: string; relation: string }[] }> {
+    content = stripPrivate(content);
     checkWrite(content, metadata);
     await assertNoSecret(content, metadata);
     const project = target ?? caller;
@@ -482,6 +486,7 @@ async function updateMemory(projectName: string, memoryId: string, content?: str
     const caller = options.caller ?? projectName;
     const foreign = caller !== projectName;
     const notFound = () => new Error(`Memory ${memoryId} not found in project ${projectName}`);
+    if (content !== undefined) content = stripPrivate(content);
     checkWrite(content, metadata);
     await assertNoSecret(content, metadata);
 
@@ -510,6 +515,7 @@ async function updateMemory(projectName: string, memoryId: string, content?: str
         }
 
         const nextContent = content ?? String(previousPayload.content ?? "");
+        if (content !== undefined) assertNoBulkShrink(String(previousPayload.content ?? ""), content, options.force);
         const vector = vectorOfNewContent ?? previous.vector as number[];
         const nextMetadata = metadata
             ? { ...(previousPayload.metadata as Record<string, any> ?? {}), ...metadata }

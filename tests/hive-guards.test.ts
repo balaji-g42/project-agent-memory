@@ -3,7 +3,8 @@ import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
-import { looksSecret, isVisibleToForeign, foreignFilter } from '../src/hive.js';
+import { randomUUID } from 'node:crypto';
+import { looksSecret, isVisibleToForeign, foreignFilter, stripPrivate, assertNoBulkShrink } from '../src/hive.js';
 import { client as store } from '../src/init.js';
 
 const A = 'pam-test-guards-a';
@@ -32,6 +33,23 @@ describe('secret detection', () => {
         'https://pg-mem.example.com/docs'
     ])('does not flag %s', async (text) => {
         expect(await looksSecret(text)).toBe(false);
+    });
+});
+
+describe('write guards', () => {
+    it('strips <private> spans and refuses content that is only private', () => {
+        expect(stripPrivate('keep <private>my home address</private>this')).toBe('keep this');
+        expect(stripPrivate('a <PRIVATE>x\ny</PRIVATE>b <private>z</private>')).toBe('a b ');
+        expect(stripPrivate('no tags')).toBe('no tags');
+        expect(() => stripPrivate(' <private>all of it</private> ')).toThrow('empty after removing <private> spans');
+    });
+
+    it('refuses an update that cuts more than half and adds nothing, unless forced', () => {
+        const before = 'Deploy runs on CT 100 after tests pass; backups go to the NAS nightly at 02:00.';
+        expect(() => assertNoBulkShrink(before, 'Deploy runs on CT 100.')).toThrow('adds nothing new; pass force: true');
+        expect(() => assertNoBulkShrink(before, 'Deploy runs on CT 100.', true)).not.toThrow();
+        expect(() => assertNoBulkShrink(before, 'Deploy moved to CT 200.')).not.toThrow();
+        expect(() => assertNoBulkShrink(before, before.slice(0, 50))).not.toThrow();
     });
 });
 
@@ -113,4 +131,18 @@ describe('hash chain verify and restore', () => {
         const [result] = await call('memory_admin', { project_name: A, op: 'restore', ids: ['00000000-0000-0000-0000-000000000000'] });
         expect(result.restored).toBe(false);
     }, 60000);
+
+    it('session context suggests summarize once a capped type passes 200 entries', async () => {
+        const { context } = await import('../src/recall.js');
+        expect(JSON.parse(await context(B)).text).not.toContain('Over cap');
+        const [created] = await call('memory_create', { project_name: B, items: [{ memory_type: 'progress', content: 'cap seed' }] });
+        const [seed] = await store.retrieve(`memory_bank_${B}`, { ids: [created.id], with_payload: true, with_vector: true });
+        const points = Array.from({ length: 200 }, () => ({ id: randomUUID(), vector: seed.vector as number[], payload: { ...seed.payload, content: 'cap filler' } }));
+        await store.upsert(`memory_bank_${B}`, { wait: true, points });
+        const text = JSON.parse(await context(B)).text;
+        const progress = (await store.countByType(`memory_bank_${B}`)).progress;
+        expect(progress).toBeGreaterThan(200);
+        expect(text).toMatch(new RegExp(`^Over cap: progress has ${progress} entries \\(cap 200\\)\\. Suggest this once`));
+        expect(text).not.toContain('decisionLog has');
+    }, 180000);
 });

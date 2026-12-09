@@ -54,6 +54,20 @@ export async function assertNoSecret(...values: unknown[]): Promise<void> {
     }
 }
 
+export function stripPrivate(text: string): string {
+    const stripped = text.replace(/<private>[\s\S]*?<\/private>/gi, "");
+    if (stripped !== text && !stripped.trim()) throw new Error("Content is empty after removing <private> spans; not stored.");
+    return stripped;
+}
+
+export function assertNoBulkShrink(before: string, after: string, force?: boolean): void {
+    if (force || after.length >= before.length / 2) return;
+    const words = (s: string) => s.toLowerCase().match(/[\p{L}\p{N}]+/gu) ?? [];
+    const old = new Set(words(before));
+    if (words(after).some(w => !old.has(w))) return;
+    throw new Error(`Update cuts the entry from ${before.length} to ${after.length} characters and adds nothing new; pass force: true if that is intended.`);
+}
+
 export function visibilityFromFlag(isPrivate?: boolean): Visibility | undefined {
     if (isPrivate === undefined) return undefined;
     return isPrivate ? "private" : "public";

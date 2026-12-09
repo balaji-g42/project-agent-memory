@@ -276,6 +276,12 @@ class PrestVectorClient implements VectorClient {
         );
         await registerPrestQuery(
             "memory",
+            "count_by_type",
+            `SELECT payload->>'type' AS type, count(*) AS n FROM memory_points
+             WHERE collection = {{sqlVal "collection"}} GROUP BY 1`
+        );
+        await registerPrestQuery(
+            "memory",
             "retrieve_points",
             `SELECT id, payload, embedding FROM memory_points
              WHERE collection = {{sqlVal "collection"}} AND id IN {{sqlList "ids"}}`
@@ -407,6 +413,11 @@ class PrestVectorClient implements VectorClient {
             config: { params: { vectors: { size: rows[0].vector_size, distance: rows[0].distance } } },
             points_count: Number(rows[0].points_count)
         };
+    }
+
+    async countByType(collection: string): Promise<Record<string, number>> {
+        const rows = await execRead("memory", "count_by_type", { collection });
+        return Object.fromEntries(rows.map((r: any) => [r.type, Number(r.n)]));
     }
 
     async createCollection(name: string, options: { vectors: { size: number; distance: string } }): Promise<boolean> {

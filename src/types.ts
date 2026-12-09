@@ -51,6 +51,7 @@ export interface VectorPoint {
 export interface VectorClient {
     getCollections(): Promise<{ collections: Array<{ name: string }> }>;
     getCollection(name: string): Promise<any>;
+    countByType(collection: string): Promise<Record<string, number>>;
     createCollection(name: string, options: { vectors: { size: number; distance: string } }): Promise<any>;
     deleteCollection(name: string): Promise<any>;
     upsert(

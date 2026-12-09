@@ -12,6 +12,7 @@ const CONTEXT_TIMEOUT_MS = 20000;
 const RECALL_TIMEOUT_MS = 8000;
 const INDEX_TIMEOUT_MS = 7200000;
 const MIN_RECALL_PROMPT = 12;
+const FLUSH_TURNS = 8;
 const MAX_CONTEXT_CHARS = 6000;
 
 const COMMIT_WINDOW_S = 120;
@@ -22,6 +23,8 @@ const CONFIG_FILE = path.join(os.homedir(), "mcp", "project-agent-memory", "conf
 const MEMORY_TOOLS = /^mcp__(plugin_pam_mem|mem)__memory_(create|update)$/;
 const EDIT_TOOLS = new Set(["Edit", "Write", "MultiEdit", "NotebookEdit"]);
 const CODE_GRAPH_TOOL = /^mcp__(plugin_pam_mem|mem)__code_graph$/;
+const DELTA_TOOL = /^mcp__(plugin_pam_mem|mem)__memory_(create|delete)$/;
+const DELTA_CLI = /\bcall\s+["']?memory_(create|delete)\b/;
 
 function readConfigFile() {
   try {
@@ -328,7 +331,33 @@ function readLoggedSha(payload) {
   }
 }
 
+function turnsPath(payload) {
+  return statePath(`turns-${safeName(payload.session_id || "default")}`);
+}
+
+function readTurns(payload) {
+  try {
+    return Number(fs.readFileSync(turnsPath(payload), "utf8")) || 0;
+  } catch {
+    return 0;
+  }
+}
+
+function countTurn(payload) {
+  try {
+    fs.mkdirSync(STATE_DIR, { recursive: true });
+    fs.writeFileSync(turnsPath(payload), String(readTurns(payload) + 1), "utf8");
+  } catch {}
+}
+
+function resetTurns(payload) {
+  try {
+    fs.unlinkSync(turnsPath(payload));
+  } catch {}
+}
+
 function clearSentinel(payload) {
+  resetTurns(payload);
   const pending = readSentinel(payload);
   if (pending) {
     try {
@@ -645,14 +674,119 @@ function onSessionEnd(payload) {
   return "";
 }
 
+const CORRECTION = /\b(never|always|from now on|remember|wrong)\b/i;
+
+function correctionNote(name) {
+  return (
+    "This prompt reads like a correction or a standing rule. Before replying, save it once with memory_create " +
+    `for project_name '${name}', memory_type "systemPatterns": a mistake as SYMPTOM -> CAUSE -> FIX, a preference ` +
+    "as the rule and why. If memory_read finds the same pattern, update it with metadata repeated=true instead. " +
+    "If the prompt is not a correction or rule, skip this."
+  );
+}
+
+function dropRepeats(payload, text) {
+  const file = statePath(`recalled-${safeName(payload.session_id || "default")}`);
+  let seen;
+  try {
+    seen = new Set(fs.readFileSync(file, "utf8").split("\n"));
+  } catch {
+    seen = new Set();
+  }
+  const kept = [];
+  for (const line of text.split("\n")) {
+    if (line.startsWith("- ")) {
+      const key = (line.match(/^- \[\S+ ([^\],]+)/) || [])[1] || line;
+      if (seen.has(key)) continue;
+      seen.add(key);
+    }
+    kept.push(line);
+  }
+  try {
+    fs.mkdirSync(STATE_DIR, { recursive: true });
+    fs.writeFileSync(file, [...seen].join("\n"), "utf8");
+  } catch {}
+  return kept.filter((line, i) => !(line.endsWith(":") && !(kept[i + 1] || "").startsWith("- "))).join("\n");
+}
+
+function deltaPath(payload) {
+  return statePath(`delta-${safeName(payload.session_id || "default")}.json`);
+}
+
+function recordDelta(payload) {
+  const tool = payload.tool_name || "";
+  let input = payload.tool_input || {};
+  let op = (tool.match(DELTA_TOOL) || [])[2];
+  if (!op && (tool === "Bash" || tool === "PowerShell")) {
+    const command = String(input.command || "");
+    op = (command.match(DELTA_CLI) || [])[1];
+    try {
+      input = JSON.parse(command.slice(command.indexOf("{"), command.lastIndexOf("}") + 1));
+    } catch {
+      input = {};
+    }
+  }
+  if (!op) return;
+  let delta = { learned: 0, dropped: 0, samples: [] };
+  try {
+    delta = JSON.parse(fs.readFileSync(deltaPath(payload), "utf8"));
+  } catch {}
+  if (op === "create") {
+    const items = Array.isArray(input.items) ? input.items : [];
+    delta.learned += Math.max(items.length, 1);
+    for (const item of items) {
+      const content = String((item && item.content) || "").replace(/\s+/g, " ").trim();
+      if (content && delta.samples.length < 2) delta.samples.push(content.length > 60 ? `${content.slice(0, 60)}...` : content);
+    }
+  } else {
+    delta.dropped += Array.isArray(input.ids) ? input.ids.length : 1;
+  }
+  try {
+    fs.mkdirSync(STATE_DIR, { recursive: true });
+    fs.writeFileSync(deltaPath(payload), JSON.stringify(delta), "utf8");
+  } catch {}
+}
+
+function takeDelta(payload) {
+  let delta;
+  try {
+    delta = JSON.parse(fs.readFileSync(deltaPath(payload), "utf8"));
+    fs.unlinkSync(deltaPath(payload));
+  } catch {
+    return "";
+  }
+  const parts = [];
+  if (delta.learned > 0) parts.push(`+${delta.learned} learned`);
+  if (delta.dropped > 0) parts.push(`-${delta.dropped} dropped`);
+  if (!parts.length) return "";
+  const samples = (delta.samples || []).map((s) => `"${s}"`).join(", ");
+  return `PAM memory: ${parts.join(", ")}${samples ? ` - ${samples}` : ""}`;
+}
+
+function promptContext(payload, prompt) {
+  const name = projectName(payload.cwd || process.cwd());
+  const note = CORRECTION.test(prompt) ? correctionNote(name) : "";
+  if (prompt.length < MIN_RECALL_PROMPT) return note;
+  let recalled;
+  try {
+    recalled = dropRepeats(payload, execCli(["recall", name], prompt, RECALL_TIMEOUT_MS));
+  } catch (err) {
+    recalled = `PAM recall failed: ${err.message}`;
+  }
+  return [note, recalled].filter(Boolean).join("\n");
+}
+
 function onUserPromptSubmit(payload) {
   const prompt = String(payload.prompt || "").trim();
-  if (prompt.length < MIN_RECALL_PROMPT || isVault()) return "";
-  try {
-    return execCli(["recall", projectName(payload.cwd || process.cwd())], prompt, RECALL_TIMEOUT_MS);
-  } catch (err) {
-    return `PAM recall failed: ${err.message}`;
-  }
+  if (isVault()) return "";
+  countTurn(payload);
+  const context = promptContext(payload, prompt);
+  const delta = takeDelta(payload);
+  if (!delta) return context;
+  return {
+    systemMessage: delta,
+    ...(context ? { hookSpecificOutput: { hookEventName: "UserPromptSubmit", additionalContext: context } } : {}),
+  };
 }
 
 const SECRET_PATH = /(^|[\\/\s"'=])(\.env(\.[\w-]+)?|[\w.-]*\.token|secrets[\\/][^\s"']+|[\w.-]*(jwt_key|server_key|password)[\w.-]*\.txt)(?=$|[\s"';|)])/i;
@@ -783,6 +917,7 @@ function onPostToolUse(payload) {
   const tool = payload.tool_name || "";
   const input = payload.tool_input || {};
   const vault = isVault();
+  recordDelta(payload);
 
   const cliTool = (tool === "Bash" || tool === "PowerShell") && (String(input.command || "").match(CLI_CALL) || [])[1];
   if (cliTool === "code_graph") {
@@ -907,9 +1042,23 @@ function onPostToolUseFailure(payload) {
   return "";
 }
 
+function flushTurns(payload) {
+  const turns = readTurns(payload);
+  if (turns < FLUSH_TURNS || payload.stop_hook_active || isVault()) return "";
+  resetTurns(payload);
+  return {
+    decision: "block",
+    reason:
+      `PAM flush: ${turns} turns since the last memory write. Before ending, save what settled in this session ` +
+      `and is not in memory yet, with memory_create for project_name '${projectName(payload.cwd || process.cwd())}': ` +
+      "decisions as decisionLog, reusable rules as systemPatterns, finished or blocked work as progress, one idea " +
+      "per entry. If nothing new settled, say so in one line and stop.",
+  };
+}
+
 function onStop(payload) {
   const pending = readSentinel(payload);
-  if (!pending) return "";
+  if (!pending) return flushTurns(payload);
 
   const blocks = Number(pending.blocks || 0);
   const { sha = "", subject = "", project = "" } = pending;

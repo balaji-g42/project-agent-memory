@@ -3,6 +3,8 @@ const MIN_CODE_SCORE = 0.5;
 const MAX_MEMORY_CHARS = 300;
 const MAX_CONTEXT_PATTERNS = 20;
 const MAX_CONTEXT_CHARS = 3000;
+const TYPE_CAP = 200;
+const CAPPED_TYPES = ["systemPatterns", "decisionLog", "progress"];
 
 export async function recall(projectName: string, prompt: string, personal?: string): Promise<string> {
     const { queryMemory, getCachedEmbeddings } = await import("./mcp_tools/memoryBankTools.js");
@@ -36,18 +38,26 @@ export async function recall(projectName: string, prompt: string, personal?: str
 export async function context(projectName: string): Promise<string> {
     const { getStructuredContext, getSystemPatterns } = await import("./mcp_tools/memoryBankTools.js");
     const { codeGraphStats } = await import("./mcp_tools/codeGraph.js");
-    const [product, active, patterns, code] = await Promise.all([
+    const { client } = await import("./init.js");
+    const { bankName } = await import("./hiveConstants.js");
+    const [product, active, patterns, code, counts] = await Promise.all([
         getStructuredContext(projectName, "productContext").catch(() => ({})),
         getStructuredContext(projectName, "activeContext").catch(() => ({})),
         getSystemPatterns(projectName, MAX_CONTEXT_PATTERNS).catch(() => []),
-        codeGraphStats(projectName).catch(() => ({ indexed: false, nodes: 0 }))
+        codeGraphStats(projectName).catch(() => ({ indexed: false, nodes: 0 })),
+        client.countByType(bankName(projectName)).catch(() => ({} as Record<string, number>))
     ]);
+    const over = CAPPED_TYPES.filter((t) => (counts[t] ?? 0) > TYPE_CAP);
+    const capNote = over.length
+        ? `Over cap: ${over.map((t) => `${t} has ${counts[t]} entries`).join(", ")} (cap ${TYPE_CAP}). Suggest this once to the user: ` +
+          "condense the oldest entries of that type with memory_admin op=summarize into one entry, then delete the originals.\n"
+        : "";
     const clip = (value: unknown) => {
         const s = JSON.stringify(value);
         return s.length > MAX_CONTEXT_CHARS ? `${s.slice(0, MAX_CONTEXT_CHARS)}...` : s;
     };
     return JSON.stringify({
         code,
-        text: `productContext: ${clip(product)}\nactiveContext: ${clip(active)}\nsystemPatterns: ${clip(patterns)}`
+        text: `${capNote}productContext: ${clip(product)}\nactiveContext: ${clip(active)}\nsystemPatterns: ${clip(patterns)}`
     });
 }

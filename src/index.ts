@@ -174,7 +174,8 @@ server.registerTool('memory_update', {
             content: z.string().optional().describe("New content; omit to keep the existing content and vector"),
             metadata: z.record(z.string(), z.any()).optional().describe("Metadata fields to merge in"),
             expected_version: z.number().int().optional().describe("Version from your last read"),
-            private: z.boolean().optional().describe("Hide from other projects")
+            private: z.boolean().optional().describe("Hide from other projects"),
+            force: z.boolean().optional().describe("Allow content that cuts the entry by more than half and adds nothing new")
         })).min(1).describe("One entry for a single update, many for a batch")
     })
 }, async (params) => {
@@ -183,7 +184,8 @@ server.registerTool('memory_update', {
         ...await updateMemory(params.target_project ?? params.project_name, item.id, item.content, item.metadata, {
             caller: params.project_name,
             expectedVersion: item.expected_version,
-            isPrivate: item.private
+            isPrivate: item.private,
+            force: item.force
         })
     }));
     return text(results.map(result => "error" in result ? result : { ...result, updated: true }));
