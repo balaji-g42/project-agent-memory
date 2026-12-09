@@ -77,6 +77,30 @@ describe('Write limits', () => {
         expect(live[0].content).not.toBe('lighthouse lamp replacement log');
     }, 120000);
 
+    it('rewrites the chunk group when a long entry is updated', async () => {
+        const note = (topic: string, n: number) => Array.from({ length: n }, (_, i) => `Note ${i} on ${topic} with detail ${i * 7}.`).join(' ');
+        const group = async (head: string) => parse(await client.callTool({ name: 'memory_read', arguments: { project_name: PROJECT, queries: [{ memory_type: 'customData', metadata_filter: { chunkGroup: head }, limit: 100 }] } }));
+        const [first] = parse(await create({ memory_type: 'customData', content: note('tidal energy', 200) }));
+        expect(first.chunk_ids.length).toBeGreaterThan(1);
+
+        const longer = note('glacier survey', 400);
+        const updated: any = await client.callTool({ name: 'memory_update', arguments: { project_name: PROJECT, items: [{ id: first.id, content: longer }] } });
+        expect(updated.isError).toBeFalsy();
+        const rows = (await group(first.id)).sort((a: any, b: any) => a.metadata.chunkIndex - b.metadata.chunkIndex);
+        expect(rows.length).toBeGreaterThan(first.chunk_ids.length);
+        expect(rows[0].id).toBe(first.id);
+        expect(rows.every((r: any) => r.metadata.chunkCount === rows.length && r.content.includes('glacier survey'))).toBe(true);
+        expect(rows.map((r: any) => r.metadata.chunkIndex)).toEqual(rows.map((_: any, i: number) => i));
+        expect(rows.some((r: any) => first.chunk_ids.slice(1).includes(r.id))).toBe(false);
+
+        const short: any = await client.callTool({ name: 'memory_update', arguments: { project_name: PROJECT, items: [{ id: first.id, content: 'glacier survey moved to spring', force: true }] } });
+        expect(short.isError).toBeFalsy();
+        expect(await group(first.id)).toEqual([]);
+        const [head] = parse(await client.callTool({ name: 'memory_read', arguments: { project_name: PROJECT, queries: [{ memory_type: 'customData', limit: 100 }] } })).filter((r: any) => r.id === first.id);
+        expect(head.content).toBe('glacier survey moved to spring');
+        expect(head.metadata.chunkGroup).toBeUndefined();
+    }, 180000);
+
     it('flags a near-duplicate on create', async () => {
         const content = 'Use pgvector through pREST for every team deployment';
         const [first] = parse(await create({ memory_type: 'decisionLog', content }));

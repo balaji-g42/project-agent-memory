@@ -51,35 +51,11 @@ class OnnxProvider extends EmbeddingProviderBase {
         const results: number[][] = [];
 
         for (const text of texts) {
-            const processedText = await this.preprocessText(text);
-            const inputs = Array.isArray(processedText) ? processedText : [processedText];
-            const output = await extractor(inputs, { pooling: "mean", normalize: true });
-            const vectors = output.tolist().map(truncateToConfiguredDim);
-            results.push(this.averageEmbeddings(vectors));
+            const output = await extractor([await this.preprocessText(text)], { pooling: "mean", normalize: true });
+            results.push(truncateToConfiguredDim(output.tolist()[0]));
         }
 
         return results;
-    }
-
-    averageEmbeddings(embeddings: number[][]): number[] {
-        if (embeddings.length === 0) return [];
-        if (embeddings.length === 1) return embeddings[0];
-
-        const embeddingLength = embeddings[0].length;
-        const averaged = new Array(embeddingLength).fill(0);
-
-        for (const embedding of embeddings) {
-            for (let i = 0; i < embeddingLength; i++) {
-                averaged[i] += embedding[i];
-            }
-        }
-
-        const magnitude = Math.sqrt(
-            averaged.reduce((sum, val) => sum + (val / embeddings.length) ** 2, 0)
-        );
-        return averaged.map(val =>
-            magnitude === 0 ? 0 : val / embeddings.length / magnitude
-        );
     }
 
     providerName(): string {

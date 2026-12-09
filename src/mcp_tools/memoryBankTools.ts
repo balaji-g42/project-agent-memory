@@ -330,22 +330,35 @@ async function logMemoryChunked(projectName: string, memoryType: MemoryType, con
 
     const chunks = getEmbeddingProvider().chunkText(content, Infinity);
     const headId = topLevelId ? toPointId(topLevelId) : uuidv4();
-    const ids: string[] = [];
-    for (let i = 0; i < chunks.length; i++) {
-        ids.push(await logMemory(projectName, memoryType, chunks[i], i === 0 ? headId : null, {
-            ...metadata,
-            chunkGroup: headId,
-            chunkIndex: i,
-            chunkCount: chunks.length
-        }, stamp));
-    }
+    const head = await logMemory(projectName, memoryType, chunks[0], headId, { ...metadata, chunkGroup: headId, chunkIndex: 0, chunkCount: chunks.length }, stamp);
+    return appendChunks(projectName, memoryType, head, chunks, metadata, stamp);
+}
 
+async function appendChunks(projectName: string, memoryType: MemoryType, headId: string, chunks: string[], metadata: Record<string, any>, stamp: WriteStamp): Promise<string[]> {
+    const ids = [headId];
+    for (let i = 1; i < chunks.length; i++) {
+        ids.push(await logMemory(projectName, memoryType, chunks[i], null, { ...metadata, chunkGroup: headId, chunkIndex: i, chunkCount: chunks.length }, stamp));
+    }
     await createKnowledgeLink(projectName, ids.slice(1).map((toId, i) => ({
         from_id: ids[i],
         to_id: toId,
         relation: "next_chunk"
     })));
     return ids;
+}
+
+const CHUNK_KEYS = ["chunkGroup", "chunkIndex", "chunkCount"];
+
+async function rewriteChunkGroup(projectName: string, caller: string, headId: string, oldGroup: string | undefined, memoryType: MemoryType, chunks: string[] | null, metadata: Record<string, any>, visibility: Visibility | undefined): Promise<void> {
+    if (oldGroup) {
+        const { points } = await client.scroll(bankName(projectName), { filter: { must: [{ key: "metadata.chunkGroup", match: { value: oldGroup } }] }, limit: 1000, with_payload: false, with_vector: false });
+        const stale = points.map(point => String(point.id)).filter(id => id !== headId);
+        if (stale.length > 0) await deleteMemory(projectName, stale, caller);
+    }
+    if (chunks) {
+        const base = Object.fromEntries(Object.entries(metadata).filter(([key]) => !CHUNK_KEYS.includes(key)));
+        await appendChunks(projectName, memoryType, headId, chunks, base, { writtenBy: caller, visibility });
+    }
 }
 
 async function listMemory(projectName: string, memoryType: string | null = null, limit: number = 20, metadataFilter: Record<string, any> | null = null, filters: ReadFilters = {}): Promise<QueryResult[]> {
@@ -508,7 +521,8 @@ async function updateMemory(projectName: string, memoryId: string, content?: str
 
     const pointId = toPointId(memoryId);
     const attempts = options.expectedVersion === undefined ? 3 : 1;
-    const vectorOfNewContent = content !== undefined ? (await getCachedEmbeddings([content]))[0] : null;
+    const chunks = content !== undefined && content.length > MAX_TEXT_LENGTH_FOR_EMBEDDING ? getEmbeddingProvider().chunkText(content, Infinity) : null;
+    const vectorOfNewContent = content !== undefined ? (await getCachedEmbeddings(chunks ?? [content]))[0] : null;
 
     for (let attempt = 1; ; attempt++) {
         const [previous] = await client.retrieve(collectionName, { ids: [pointId], with_payload: true, with_vector: true });
@@ -519,12 +533,18 @@ async function updateMemory(projectName: string, memoryId: string, content?: str
             throw new Error(conflictMessage(memoryId, previousPayload));
         }
 
-        const nextContent = content ?? String(previousPayload.content ?? "");
+        const nextContent = chunks ? chunks[0] : content ?? String(previousPayload.content ?? "");
         if (content !== undefined) assertNoBulkShrink(String(previousPayload.content ?? ""), content, options.force);
         const vector = vectorOfNewContent ?? previous.vector as number[];
-        const nextMetadata = metadata
+        const nextMetadata: Record<string, any> = metadata
             ? { ...(previousPayload.metadata as Record<string, any> ?? {}), ...metadata }
-            : previousPayload.metadata ?? {};
+            : { ...(previousPayload.metadata ?? {}) };
+        const oldGroup = (previousPayload.metadata as Record<string, any> | undefined)?.chunkGroup;
+        const regroup = content !== undefined && (chunks !== null || oldGroup !== undefined);
+        if (regroup) {
+            for (const key of CHUNK_KEYS) delete nextMetadata[key];
+            if (chunks) Object.assign(nextMetadata, { chunkGroup: String(pointId), chunkIndex: 0, chunkCount: chunks.length });
+        }
 
         let visibility: Visibility | undefined = options.isPrivate !== undefined ? visibilityFromFlag(options.isPrivate) : previousPayload.visibility;
 
@@ -555,6 +575,7 @@ async function updateMemory(projectName: string, memoryId: string, content?: str
         const [written] = await client.retrieve(collectionName, { ids: [pointId], with_payload: true });
         if (!written) throw notFound();
         if (written.payload?.write_token === token) {
+            if (regroup) await rewriteChunkGroup(projectName, caller, String(pointId), oldGroup, previousPayload.type as MemoryType, chunks, nextMetadata, visibility);
             cacheUtils.invalidateProjectCache(projectName);
             return { version: payload.version, ...(visibility === "private" ? { private: true } : {}) };
         }
@@ -1291,7 +1312,7 @@ async function importMemoryFromMarkdown(projectName: string, markdownContent: st
                 for (const entry of entries) {
                     const content = entry.content.replace(/\n?\*[^*\n]*\*$/, '').trim();
                     if (!content) continue;
-                    await logMemory(projectName, type as MemoryType, content);
+                    await logMemoryChunked(projectName, type as MemoryType, content);
                     importResults.imported++;
                 }
             }

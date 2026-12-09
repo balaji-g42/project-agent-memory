@@ -28,23 +28,7 @@ class OpenRouterProvider extends EmbeddingProviderBase {
         const embeddings: number[][] = [];
 
         for (const text of texts) {
-            const processedText = await this.preprocessText(text);
-
-            // Handle chunked text (array of strings)
-            if (Array.isArray(processedText)) {
-                const chunkEmbeddings: number[][] = [];
-                for (const chunk of processedText) {
-                    const embedding = await this.callOpenRouterEmbedding(chunk);
-                    chunkEmbeddings.push(embedding);
-                }
-                // Average the chunk embeddings
-                const avgEmbedding = this.averageEmbeddings(chunkEmbeddings);
-                embeddings.push(avgEmbedding);
-            } else {
-                // Handle single text (string)
-                const embedding = await this.callOpenRouterEmbedding(processedText);
-                embeddings.push(embedding);
-            }
+            embeddings.push(await this.callOpenRouterEmbedding(await this.preprocessText(text)));
         }
 
         return embeddings;
@@ -62,23 +46,6 @@ class OpenRouterProvider extends EmbeddingProviderBase {
         } else {
             throw new Error("Invalid response format from OpenRouter API");
         }
-    }
-
-    // Helper method to average multiple embeddings
-    private averageEmbeddings(embeddings: number[][]): number[] {
-        if (embeddings.length === 0) return [];
-        if (embeddings.length === 1) return embeddings[0];
-
-        const dimension = embeddings[0].length;
-        const averaged = new Array(dimension).fill(0);
-
-        for (const embedding of embeddings) {
-            for (let i = 0; i < dimension; i++) {
-                averaged[i] += embedding[i];
-            }
-        }
-
-        return averaged.map(val => val / embeddings.length);
     }
 
     providerName(): string {
