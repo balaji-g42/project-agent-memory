@@ -8,7 +8,7 @@ import type {
     LinkDirection
 } from "../types.js";
 
-import { getEmbeddingProvider } from "../embeddings.js";
+import { getEmbeddingProvider, embedTexts, withTask, type EmbedKind } from "../embeddings.js";
 import { MAX_TEXT_LENGTH_FOR_EMBEDDING, MAX_ENTRY_LENGTH, tuning } from "../constants.js";
 import config from "../config.js";
 import {
@@ -70,7 +70,8 @@ function checkWrite(content: string | undefined, metadata: Record<string, any> |
  * @param texts - Array of texts to embed
  * @returns Array of embeddings
  */
-async function getCachedEmbeddings(texts: string[]): Promise<number[][]> {
+async function getCachedEmbeddings(rawTexts: string[], kind: EmbedKind): Promise<number[][]> {
+    const texts = withTask(rawTexts, kind);
     const provider = getEmbeddingProvider();
     const results: number[][] = [];
     const uncachedTexts: string[] = [];
@@ -217,7 +218,7 @@ async function logMemory(projectName: string, memoryType: MemoryType, content: s
     const collectionName = await initMemoryBank(projectName);
 
     // Embed content with caching
-    const vectors = await getCachedEmbeddings([content]);
+    const vectors = await getCachedEmbeddings([content], "document");
     const vector = vectors[0];
 
     const pointId = topLevelId ? toPointId(topLevelId) : uuidv4();
@@ -301,7 +302,7 @@ async function queryMemory(projectName: string, queryText: string, memoryType: s
     const collectionName = `memory_bank_${projectName}`;
 
     // Use cached embeddings
-    const vectors = await getCachedEmbeddings([queryText]);
+    const vectors = await getCachedEmbeddings([queryText], "query");
     const vector = vectors[0];
 
     // Build filter
@@ -413,7 +414,7 @@ async function searchHive(caller: string, targets: string[], q: HiveQuery): Prom
     }
     const limit = Math.min(q.limit ?? tuning.hiveDefaultLimit, tuning.hiveMaxLimit);
     const minScore = (config.DISTANCE_METRIC || "Cosine") === "Cosine" ? minScoreForHeat(q.heat ?? tuning.defaultHeat) : -Infinity;
-    const vector = q.query_text ? (await getCachedEmbeddings([q.query_text]))[0] : null;
+    const vector = q.query_text ? (await getCachedEmbeddings([q.query_text], "query"))[0] : null;
 
     const perProject = await Promise.all(projects.map(async (project): Promise<QueryResult[]> => {
         if (project === caller) {
@@ -488,7 +489,7 @@ async function createMemory(
     const canCompare = project === caller && content.length <= MAX_TEXT_LENGTH_FOR_EMBEDDING && (config.DISTANCE_METRIC || "Cosine") === "Cosine";
     const near: NearEntry[] = canCompare ? (await client.query(bankName(project), {
         with_payload: true,
-        query: (await getCachedEmbeddings([content]))[0],
+        query: (await getCachedEmbeddings([content], "document"))[0],
         limit: Math.max(3, tuning.autoLinkCount),
         filter: {
             must: [{ key: "project", match: { value: project } }],
@@ -528,7 +529,7 @@ async function updateMemory(projectName: string, memoryId: string, content?: str
     const pointId = toPointId(memoryId);
     const attempts = options.expectedVersion === undefined ? 3 : 1;
     const chunks = content !== undefined && content.length > MAX_TEXT_LENGTH_FOR_EMBEDDING ? getEmbeddingProvider().chunkText(content, Infinity) : null;
-    const vectorOfNewContent = content !== undefined ? (await getCachedEmbeddings(chunks ?? [content]))[0] : null;
+    const vectorOfNewContent = content !== undefined ? (await getCachedEmbeddings(chunks ?? [content], "document"))[0] : null;
 
     for (let attempt = 1; ; attempt++) {
         const [previous] = await client.retrieve(collectionName, { ids: [pointId], with_payload: true, with_vector: true });
@@ -686,7 +687,7 @@ async function logStructuredMemory(projectName: string, contextType: "productCon
 
     // Embed content - convert to string for embedding
     const contentString = typeof content === 'string' ? content : JSON.stringify(content);
-    const vector = (await getEmbeddingProvider().embedTexts([contentString]))[0];
+    const vector = (await embedTexts([contentString], "document"))[0];
 
     const pointId = topLevelId || structuredContextId(projectName, contextType);
 
@@ -731,7 +732,7 @@ async function getStructuredContext(projectName: string, contextType: "productCo
 
     if (results.length === 0) {
         results = (await client.query(collectionName, {
-            query: (await getCachedEmbeddings([`context type: ${contextType}`]))[0],
+            query: (await getCachedEmbeddings([`context type: ${contextType}`], "query"))[0],
             limit: 1,
             filter: {
                 must: [
@@ -813,7 +814,7 @@ async function createKnowledgeLink(projectName: string, edges: GraphEdgeInput[])
     const contents = edges.map(edge =>
         edge.description || `${edge.from_id} ${edge.relation} ${edge.to_id}`
     );
-    const vectors = await getCachedEmbeddings(contents);
+    const vectors = await getCachedEmbeddings(contents, "document");
 
     const points = edges.map((edge, i) => ({
         id: uuidv4(),
@@ -942,7 +943,7 @@ async function getContextHistory(projectName: string, contextType: "productConte
 
     const { points: results } = await client.query(collectionName, {
         with_payload: true,
-        query: (await getEmbeddingProvider().embedTexts(["context history"]))[0],
+        query: (await embedTexts(["context history"], "query"))[0],
         limit: limit * 4,
         filter: {
             must: [
@@ -991,7 +992,7 @@ async function batchLogMemory(projectName: string, entries: BatchLogEntry[]): Pr
         if (!MEMORY_TYPES.includes(entry.memoryType)) {
             throw new Error(`Invalid memory type: ${entry.memoryType}`);
         }
-        return getCachedEmbeddings([entry.content]);
+        return getCachedEmbeddings([entry.content], "document");
     });
 
     const vectors = await Promise.all(embedPromises);
@@ -1036,7 +1037,7 @@ async function getSystemPatterns(projectName: string, limit: number = 50): Promi
 
     const { points: results } = await client.query(collectionName, {
         with_payload: true,
-        query: (await getCachedEmbeddings(["system patterns and conventions"]))[0],
+        query: (await getCachedEmbeddings(["system patterns and conventions"], "query"))[0],
         limit: limit,
         filter: {
             must: [
@@ -1084,7 +1085,7 @@ async function initializeWorkspace(projectName: string, workspaceInfo: Workspace
 
         // Store workspace detection result
         const workspaceData = JSON.stringify(workspaceStructure);
-        const vector = (await getEmbeddingProvider().embedTexts([workspaceData]))[0];
+        const vector = (await embedTexts([workspaceData], "document"))[0];
 
         const pointId = uuidv4();
         const point = {

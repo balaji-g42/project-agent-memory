@@ -9,7 +9,7 @@ const CAPPED_TYPES = ["systemPatterns", "decisionLog", "progress"];
 export async function recall(projectName: string, prompt: string, personal?: string): Promise<string> {
     const { queryMemory, getCachedEmbeddings } = await import("./mcp_tools/memoryBankTools.js");
     const { searchCodeNodes } = await import("./mcp_tools/codeGraph.js");
-    const vector = await getCachedEmbeddings([prompt]).then(([v]) => v).catch(() => undefined);
+    const vector = await getCachedEmbeddings([prompt], "query").then(([v]) => v).catch(() => undefined);
     const [memories, code, mine] = await Promise.all([
         queryMemory(projectName, prompt, null, 5),
         searchCodeNodes(projectName, prompt, 3, vector).catch(() => []),

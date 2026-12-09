@@ -21,6 +21,7 @@ import { PrestVectorClient } from "../backends/prest.js";
 import { localEmbeddingProvider, useClientVectors } from "../embeddings.js";
 import { cacheKeys, cacheUtils, embeddingCache } from "../cache.js";
 import { vectorRequest } from "../vectorRequest.js";
+import { reembed } from "./reembed.js";
 
 const EMAIL_MIGRATION = "stack/pgvector/migrations/2026-12-pam-users-email.sql";
 const EMAIL = /^[^\s@]{1,64}@[^\s@]{1,255}$/;
@@ -38,7 +39,7 @@ async function emailRefusal(user: string, header: string | string[] | undefined)
 }
 
 const MAX_BODY_BYTES = 32 * 1024 * 1024;
-const USAGE = "Usage: pam-server [serve [--skip-migrate]]\n       pam-server migrate\n       pam-server user add <name> --projects a:rw,b:r,*:r\n       pam-server token revoke <jti>\n       pam-server reset-admin --password|--totp|--all";
+const USAGE = "Usage: pam-server [serve [--skip-migrate]]\n       pam-server migrate\n       pam-server reembed [--dry-run] [--resume]\n       pam-server user add <name> --projects a:rw,b:r,*:r\n       pam-server token revoke <jti>\n       pam-server reset-admin --password|--totp|--all";
 
 function serverKey(): string {
     const key = process.env.PAM_SERVER_KEY ?? "";
@@ -481,6 +482,9 @@ async function main() {
     } else if (command === "migrate") {
         await migrate();
         process.stdout.write("migrated\n");
+    } else if (command === "reembed") {
+        const flags = process.argv.slice(3);
+        await reembed(new PrestVectorClient(), flags.includes("--dry-run"), flags.includes("--resume"));
     } else if (command === "user" && sub === "add" && name && flag === "--projects" && spec) {
         const grants = parseGrants(spec);
         const { token, jti } = signUserToken(serverKey(), name);

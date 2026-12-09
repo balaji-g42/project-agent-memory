@@ -28,8 +28,8 @@ export async function forward(tool: string, args: Record<string, unknown>): Prom
         if (res.status !== 428) return answer(res, text);
         const { embed } = JSON.parse(text) as { embed: string[] };
         try {
-            const { embedTexts } = await import("./embeddings.js");
-            const made = await embedTexts(embed);
+            const { getEmbeddingProvider } = await import("./embeddings.js");
+            const made = await getEmbeddingProvider().embedTexts(embed);
             embed.forEach((t, i) => { vectors[t] = Buffer.from(new Float32Array(made[i]).buffer).toString("base64"); });
         } catch (error) {
             if (onServer) throw error;

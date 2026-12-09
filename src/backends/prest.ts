@@ -223,6 +223,9 @@ class PrestVectorClient implements VectorClient {
                 IF OLD.collection NOT LIKE 'memory\\_bank\\_%' OR OLD.payload->>'type' = 'projectSettings' THEN
                     RETURN NEW;
                 END IF;
+                IF NEW.payload = OLD.payload THEN
+                    RETURN NEW;
+                END IF;
                 IF OLD.payload ? '_chunked' THEN
                     prev := OLD.payload->'_prev';
                 ELSE
@@ -388,6 +391,14 @@ class PrestVectorClient implements VectorClient {
         );
         await registerPrestQuery(
             "memory",
+            "set_point_vector",
+            "SELECT 1",
+            `UPDATE memory_points
+             SET embedding = ('[' || replace({{sqlVal "header.X-Vector"}}, ' ', ',') || ']')::vector
+             WHERE collection = {{sqlVal "collection"}} AND id = {{sqlVal "id"}}`
+        );
+        await registerPrestQuery(
+            "memory",
             "update_point_chunk_start",
             "SELECT 1",
             `UPDATE memory_points
@@ -497,6 +508,10 @@ class PrestVectorClient implements VectorClient {
             }
         }));
         return { status: "completed" };
+    }
+
+    async setVector(name: string, id: string, vector: number[]): Promise<void> {
+        await execWrite("memory", "set_point_vector", { collection: name, id }, { "X-Vector": toVectorHeaderValue(vector) });
     }
 
     async retrieve(

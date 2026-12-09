@@ -185,7 +185,7 @@ async function storeCodeGraph(projectName: string, nodes: CodeNode[], codeBase: 
         throw new Error(`the code graph of "${projectName}" was built from code base "${stored}", not "${codeBase}". Wrong project name? Check the code base or the project name.`);
     }
     if (!stored) {
-        const [vector] = await embedTexts([codeBase]);
+        const [vector] = await embedTexts([codeBase], "document");
         await client.upsert(collectionName, {
             wait: true,
             points: [{ id: markerId, vector, payload: { type: "codeGraphMarker", code_base: codeBase, timestamp: new Date().toISOString() } }]
@@ -208,7 +208,7 @@ async function storeCodeGraph(projectName: string, nodes: CodeNode[], codeBase: 
     const timestamp = new Date().toISOString();
     for (let i = 0; i < changed.length; i += EMBED_BATCH) {
         const batch = changed.slice(i, i + EMBED_BATCH);
-        const vectors = await embedTexts(batch.map(embedText));
+        const vectors = await embedTexts(batch.map(embedText), "document");
         const points = batch.map((node, j) => ({
             id: codePointId(projectName, node.node_id),
             vector: vectors[j],
@@ -339,7 +339,7 @@ async function queryCodeGraph(
     addSeeds([...byExact.points.map((p) => p.payload?.metadata as CodeNode | undefined), ...substringHits]);
     const named = new Set(seeds);
     if (seeds.length < limit) {
-        const [vector] = await embedTexts([query]);
+        const [vector] = await embedTexts([query], "query");
         const byVector = await client.query(collectionName, { query: vector, limit, filter: { must: [projectFilter] }, with_payload: true });
         addSeeds(byVector.points.map((p) => p.payload?.metadata as CodeNode | undefined));
     }
@@ -376,7 +376,7 @@ async function queryCodeGraph(
 
 async function searchCodeNodes(projectName: string, query: string, limit: number = 3, queryVector?: number[]): Promise<Array<{ score: number; label: string; location: string }>> {
     if (!(await hasCodeGraph(projectName))) return [];
-    const vector = queryVector ?? (await embedTexts([query]))[0];
+    const vector = queryVector ?? (await embedTexts([query], "query"))[0];
     const { points } = await client.query(codeCollection(projectName), {
         query: vector,
         limit,

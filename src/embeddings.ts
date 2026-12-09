@@ -51,13 +51,22 @@ function getEmbeddingProvider(): EmbeddingProviderBase {
     return clientVectors ?? localEmbeddingProvider();
 }
 
-async function embedTexts(texts: string[]): Promise<number[][]> {
-    return getEmbeddingProvider().embedTexts(texts);
+type EmbedKind = "query" | "document";
+
+function withTask(texts: string[], kind: EmbedKind): string[] {
+    if (!/nomic-embed-text/i.test(config.EMBEDDING_MODEL)) return texts;
+    const prefix = kind === "query" ? "search_query: " : "search_document: ";
+    return texts.map(text => prefix + text);
 }
 
-async function embedText(text: string): Promise<number[]> {
-    const vectors = await embedTexts([text]);
+async function embedTexts(texts: string[], kind: EmbedKind): Promise<number[][]> {
+    return getEmbeddingProvider().embedTexts(withTask(texts, kind));
+}
+
+async function embedText(text: string, kind: EmbedKind): Promise<number[]> {
+    const vectors = await embedTexts([text], kind);
     return vectors[0];
 }
 
-export { embedText, embedTexts, getEmbeddingProvider, localEmbeddingProvider, useClientVectors, SUPPORTED_PROVIDERS };
+export { embedText, embedTexts, withTask, getEmbeddingProvider, localEmbeddingProvider, useClientVectors, SUPPORTED_PROVIDERS };
+export type { EmbedKind };
