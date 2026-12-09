@@ -27,13 +27,13 @@ live('admin sign-in with Better Auth', () => {
     let temp = '';
     const jar = new Map<string, string>();
 
-    const request = async (route: string, body?: unknown, useJar = true) => {
+    const request = async (route: string, body?: unknown, useJar = true, cookies = jar) => {
         const res = await fetch(`${BASE}${route}`, {
             method: body === undefined ? 'GET' : 'POST',
             headers: {
                 Origin: BASE,
                 ...(body === undefined ? {} : { 'Content-Type': 'application/json' }),
-                ...(useJar && jar.size ? { Cookie: [...jar].map(([k, v]) => `${k}=${v}`).join('; ') } : {})
+                ...(useJar && cookies.size ? { Cookie: [...cookies].map(([k, v]) => `${k}=${v}`).join('; ') } : {})
             },
             body: body === undefined ? undefined : JSON.stringify(body)
         });
@@ -41,7 +41,7 @@ live('admin sign-in with Better Auth', () => {
             const [pair] = c.split(';');
             const at = pair.indexOf('=');
             const value = pair.slice(at + 1);
-            if (value) jar.set(pair.slice(0, at), value); else jar.delete(pair.slice(0, at));
+            if (value) cookies.set(pair.slice(0, at), value); else cookies.delete(pair.slice(0, at));
         }
         return { status: res.status, text: await res.text() };
     };
@@ -53,7 +53,7 @@ live('admin sign-in with Better Auth', () => {
                 PORT: String(PORT),
                 PAM_SERVER_KEY: 'k'.repeat(40),
                 PAM_ADMIN_USER: ADMIN,
-                PAM_PUBLIC_URL: BASE,
+                PAM_PUBLIC_URL: `${BASE}/pam-server/`,
                 ONNX_MODEL_CACHE_DIR: process.env.ONNX_MODEL_CACHE_DIR ?? path.join(homedir(), 'mcp', 'project-agent-memory', 'models')
             },
             stdio: ['ignore', 'ignore', 'pipe']
@@ -71,6 +71,12 @@ live('admin sign-in with Better Auth', () => {
 
     afterAll(() => {
         child?.kill();
+    });
+
+    it('sends the bare public URL to the Console under a sub-path', async () => {
+        const res = await fetch(`${BASE}/`, { redirect: 'manual' });
+        expect(res.status).toBe(302);
+        expect(res.headers.get('location')).toBe(`${BASE}/pam-server/ui/console`);
     });
 
     it('prints a temp password, forces a new password, enrols TOTP, then needs password and code', async () => {
@@ -114,7 +120,7 @@ live('admin sign-in with Better Auth', () => {
 
     it('lets the console admin clear a bound email so the next call binds a new one', async () => {
         const name = `t-mail-${Date.now()}`;
-        const added = await request('/ui/api/console/admin/users', { name, grants: [{ project: 'pam-test-mail', role: 'r' }] });
+        const added = await request('/ui/api/console/admin/users', { name, generate: true, grants: [{ project: 'pam-test-mail', role: 'r' }] });
         expect(added.status).toBe(200);
         const { token } = JSON.parse(added.text);
         const call = async (email: string) => (await fetch(`${BASE}/call`, {
@@ -130,6 +136,105 @@ live('admin sign-in with Better Auth', () => {
         expect((await request('/ui/api/console/admin/email/clear', { name })).status).toBe(409);
         expect(await call('new@example.com')).toBe(200);
         expect(await call('old@example.com')).toBe(401);
+        await request('/ui/api/console/admin/delete', { name });
+    }, 60000);
+
+    it('needs a typed password of 12+ characters or generate when adding a user', async () => {
+        const name = `t-weak-${Date.now()}`;
+        expect((await request('/ui/api/console/admin/users', { name, grants: [{ project: 'pam-test-user', role: 'r' }] })).status).toBe(400);
+        expect((await request('/ui/api/console/admin/users', { name, password: 'short', grants: [{ project: 'pam-test-user', role: 'r' }] })).status).toBe(400);
+        const added = await request('/ui/api/console/admin/users', { name, password: 'Typed-password-1', grants: [{ project: 'pam-test-user', role: 'r' }] });
+        expect(added.status).toBe(200);
+        expect(JSON.parse(added.text).password).toBe('Typed-password-1');
+        await request('/ui/api/console/admin/delete', { name });
+        expect((await request('/api/auth/sign-in/username', { username: name, password: 'Typed-password-1' }, false)).status).toBe(401);
+    }, 60000);
+
+    it('lets a user sign in, set a password, skip TOTP, and reach only user pages', async () => {
+        const name = `t-user-${Date.now()}`;
+        const mine = new Map<string, string>();
+        const as = (route: string, body?: unknown) => request(route, body, true, mine);
+        const added = await request('/ui/api/console/admin/users', { name, generate: true, grants: [{ project: 'pam-test-user', role: 'r' }] });
+        expect(added.status).toBe(200);
+        const first = JSON.parse(added.text).password;
+        expect(first).toMatch(/^\S{12,}$/);
+
+        expect((await as('/api/auth/sign-in/username', { username: name, password: first })).status).toBe(200);
+        expect(JSON.parse((await as('/ui/api/console/me')).text)).toEqual({ reason: 'set a new password first' });
+        const own = 'A-user-password-1';
+        expect((await as('/ui/api/console/password', { currentPassword: first, newPassword: own })).status).toBe(200);
+        expect(JSON.parse((await as('/ui/api/console/me')).text)).toMatchObject({ user: name, admin: false, totp: false, banned_until: null });
+
+        expect((await as('/ui/api/console/admin/me')).status).toBe(200);
+        expect((await as('/ui/api/console/admin/graph/projects')).status).toBe(200);
+        expect((await as('/ui/api/console/admin/me/token/copy', {})).status).toBe(200);
+        for (const path of ['users', 'audit', 'requests', 'settings']) expect((await as(`/ui/api/console/admin/${path}`)).status).toBe(403);
+        expect((await as('/ui/api/console/admin/kick', { name: ADMIN })).status).toBe(403);
+        expect((await as('/ui/api/console/admin/me/request', { message: 'please' })).status).toBe(409);
+
+        expect((await request('/ui/api/console/admin/ban/reset', { name })).status).toBe(409);
+        expect((await request('/ui/api/console/admin/kick', { name })).status).toBe(200);
+        expect(JSON.parse((await as('/ui/api/console/me')).text)).toEqual({ reason: 'access removed' });
+        expect((await as('/ui/api/console/admin/me')).status).toBe(403);
+        expect((await request('/ui/api/console/admin/unkick', { name })).status).toBe(200);
+        expect((await as('/ui/api/console/admin/me')).status).toBe(200);
+
+        await request('/ui/api/console/admin/delete', { name });
+        expect((await request('/api/auth/sign-in/username', { username: name, password: own }, false)).status).toBe(401);
+    }, 60000);
+
+    it('recovers a password with a TOTP or backup code and TOTP with the password', async () => {
+        const name = `t-rec-${Date.now()}`;
+        const mine = new Map<string, string>();
+        const as = (route: string, body?: unknown) => request(route, body, true, mine);
+        const first = JSON.parse((await request('/ui/api/console/admin/users', { name, generate: true, grants: [{ project: 'pam-test-user', role: 'r' }] })).text).password;
+        await as('/api/auth/sign-in/username', { username: name, password: first });
+        const own = 'A-user-password-1';
+        await as('/ui/api/console/password', { currentPassword: first, newPassword: own });
+        const enabled = JSON.parse((await as('/api/auth/two-factor/enable', { password: own })).text);
+        const secret = new URL(enabled.totpURI).searchParams.get('secret')!;
+        expect((await as('/api/auth/two-factor/verify-totp', { code: totp(secret) })).status).toBe(200);
+        expect(JSON.parse((await as('/ui/api/console/me')).text).totp).toBe(true);
+
+        const pub = (path: string, body: unknown) => request(`/ui/api/console/public/${path}`, body, false);
+        expect((await pub('recover/password', { username: name, code: totp(secret), newPassword: 'weak' })).status).toBe(400);
+        expect((await pub('recover/password', { username: name, code: '000000', newPassword: 'B-user-password-2' })).status).toBe(401);
+        expect((await pub('recover/password', { username: name, code: totp(secret), newPassword: 'B-user-password-2' })).status).toBe(200);
+        expect((await request('/api/auth/sign-in/username', { username: name, password: 'B-user-password-2' }, false)).status).toBe(200);
+
+        const backup = enabled.backupCodes[0];
+        expect((await pub('recover/password', { username: name, code: backup, newPassword: 'C-user-password-3' })).status).toBe(200);
+        expect((await pub('recover/password', { username: name, code: backup, newPassword: 'D-user-password-4' })).status).toBe(401);
+
+        expect((await pub('recover/totp', { username: name, password: 'wrong-password' })).status).toBe(401);
+        expect((await pub('recover/totp', { username: name, password: 'C-user-password-3' })).status).toBe(200);
+        const signin = await request('/api/auth/sign-in/username', { username: name, password: 'C-user-password-3' }, false);
+        expect(JSON.parse(signin.text).twoFactorRedirect).toBeUndefined();
+
+        await request('/ui/api/console/admin/delete', { name });
+    }, 60000);
+
+    it('takes sign-in page requests without telling who exists and lets the admin resolve them', async () => {
+        const name = `t-req-${Date.now()}`;
+        await request('/ui/api/console/admin/users', { name, generate: true, grants: [{ project: 'pam-test-user', role: 'r' }] });
+        const pub = (body: unknown) => request('/ui/api/console/public/request', body, false);
+        expect((await pub({ username: name, kind: 'ban-lift', message: 'x' })).status).toBe(400);
+        expect(JSON.parse((await pub({ username: `nobody-${Date.now()}`, kind: 'password', message: 'x' })).text)).toEqual({ sent: true });
+        expect((await pub({ username: name.toUpperCase(), kind: 'password', message: 'lost it' })).status).toBe(200);
+        expect((await pub({ username: name, kind: 'password', message: 'still lost' })).status).toBe(200);
+
+        const open = JSON.parse((await request('/ui/api/console/admin/requests')).text).rows.filter((r: any) => r.user_name === name && r.status === 'open');
+        expect(open).toHaveLength(1);
+        expect(open[0]).toMatchObject({ kind: 'password', message: 'still lost' });
+
+        const reset = await request('/ui/api/console/admin/password/reset', { name, generate: true });
+        expect(reset.status).toBe(200);
+        expect((await request('/api/auth/sign-in/username', { username: name, password: JSON.parse(reset.text).password }, false)).status).toBe(200);
+
+        expect((await request('/ui/api/console/admin/requests/resolve', { id: open[0].id, status: 'maybe' })).status).toBe(400);
+        expect((await request('/ui/api/console/admin/requests/resolve', { id: open[0].id, status: 'done' })).status).toBe(200);
+        expect((await request('/ui/api/console/admin/requests/resolve', { id: open[0].id, status: 'done' })).status).toBe(409);
+
         await request('/ui/api/console/admin/delete', { name });
     }, 60000);
 });

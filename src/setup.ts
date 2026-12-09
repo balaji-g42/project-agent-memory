@@ -28,20 +28,13 @@ const PLUGIN_ID = "pam@balaji-g42";
 const MARKETPLACE = "balaji-g42/project-agent-memory";
 const CHECK_PROJECT = "__pam_setup_check";
 const BOOL_FLAGS = ["yes", "replace-memory", "modify"];
-const VALUE_FLAGS = ["target", "prest-url", "prest-jwt-key", "prest-database", "prest-admin", "pam-server-url", "pam-token", "pam-email"];
+const VALUE_FLAGS = ["target", "pam-server-url", "pam-token", "pam-email"];
 const MODIFY_KEYS: Env = {
     "pam-server-url": "PAM_SERVER_URL",
     "pam-token": "PAM_TOKEN",
-    "pam-email": "PAM_EMAIL",
-    "prest-url": "PREST_URL",
-    "prest-jwt-key": "PREST_JWT_KEY",
-    "prest-database": "PREST_DATABASE",
-    "prest-admin": "PREST_REGISTER_ADMIN"
+    "pam-email": "PAM_EMAIL"
 };
-const PLUGIN_OPTIONS: Env = {
-    postgres_url: "POSTGRES_URL",
-    postgres_password: "POSTGRES_PASSWORD"
-};
+const LOCAL_URL = "http://localhost:8000";
 
 let opts: Opts = {};
 let rl: Interface | null = null;
@@ -119,8 +112,8 @@ async function askSecret(question: string): Promise<string> {
 }
 
 const HELP: Env = {
-    local: "Local - hive for this machine only, needs Docker",
-    cloud: "Cloud - hive for all your machines, self-hostable pREST",
+    local: "Local - run PAM-server on this machine with Docker, then connect to it",
+    "pam-server": "PAM-server - connect to a PAM-server that already runs elsewhere (cloud)",
     replace: "replace (existing config detected)",
     cancel: "cancel and exit the setup"
 };
@@ -161,7 +154,7 @@ function preflight() {
     if (!has("claude", ["--version"])) throw new Error("claude CLI not found on PATH. PAM installs as a Claude Code plugin; install Claude Code and rerun.");
     log("ok      claude CLI");
     const docker = has("docker", ["info"]);
-    log(docker ? "ok      Docker running" : "missing Docker - needed for a Local store. Start Docker, or pick Cloud");
+    log(docker ? "ok      Docker running" : "missing Docker - needed for Local. Start Docker, or pick PAM-server");
     return { docker };
 }
 
@@ -214,11 +207,6 @@ function findExisting() {
     const env: Env = {};
     for (const key of legacy) Object.assign(env, servers[key].env || {});
 
-    const options = (readJson(SETTINGS).pluginConfigs || {})[PLUGIN_ID]?.options || {};
-    for (const [option, key] of Object.entries(PLUGIN_OPTIONS)) {
-        if (options[option] && !env[key]) env[key] = String(options[option]);
-    }
-
     const hasFile = fs.existsSync(CONFIG_FILE);
     if (hasFile) Object.assign(env, readJson(CONFIG_FILE));
     const sources = [...legacy.map((k) => `~/.claude.json "${k}"`), ...(hasFile ? [CONFIG_FILE] : [])];
@@ -232,9 +220,9 @@ function secretFile(file: string): string {
     return value;
 }
 
-function startStack(backend: string): Env {
+function startStack(backend: string): string {
     if (spawnSync("docker", ["info"], { stdio: "ignore", shell: process.platform === "win32" }).status !== 0) {
-        throw new Error("Docker is not running. Start it, or use --target cloud.");
+        throw new Error("Docker is not running. Start it, or use --target pam-server.");
     }
     const dir = path.join(CONFIG_DIR, "stack", backend);
     fs.mkdirSync(dir, { recursive: true });
@@ -247,42 +235,63 @@ function startStack(backend: string): Env {
     secretFile(path.join(dir, "secrets", "postgres_password.txt"));
     secretFile(path.join(dir, "secrets", "pam_server_key.txt"));
     secretFile(path.join(dir, "secrets", "pam_auth_db_password.txt"));
-    const env: Env = {
-        PREST_URL: "http://127.0.0.1:3000",
-        PREST_JWT_KEY: secretFile(path.join(dir, "secrets", "prest_jwt_key.txt")),
-        PREST_DATABASE: "memory",
-        PREST_REGISTER_ADMIN: "admin"
-    };
+    secretFile(path.join(dir, "secrets", "prest_jwt_key.txt"));
     if (run("docker", ["compose", "up", "-d"], dir) !== 0) throw new Error(`docker compose up failed in ${dir}`);
     log(`${backend} stack started from ${dir}`);
+    return dir;
+}
+
+async function waitForServer(url: string): Promise<void> {
+    for (let attempt = 1; ; attempt++) {
+        try {
+            if ((await fetch(`${url}/ui/console`)).ok) return;
+        } catch {}
+        if (attempt >= 90) throw new Error(`PAM-server at ${url} did not answer within 3 minutes. Check: docker compose logs pam-server`);
+        await new Promise((resolve) => setTimeout(resolve, 2000));
+    }
+}
+
+function tempPassword(dir: string): string | undefined {
+    const out = spawnSync("docker", ["compose", "logs", "--no-log-prefix", "pam-server"], { cwd: dir, encoding: "utf8", shell: process.platform === "win32" }).stdout || "";
+    const lines = out.split(/\r?\n/).map((line) => line.trim());
+    const at = lines.findIndex((line) => line.includes("Temporary password"));
+    return at < 0 ? undefined : lines.slice(at + 1).find(Boolean);
+}
+
+async function connect(url: string, dir?: string): Promise<Env> {
+    const token = opts["pam-token"];
+    if (typeof token !== "string") {
+        console.log("\n  Get your access key from the PAM Console:");
+        log(`  1. Open ${url}/ui/console in a browser.`);
+        if (dir) {
+            const temp = tempPassword(dir);
+            log(temp
+                ? `  2. Sign in as admin with the one-time password ${temp}`
+                : `  2. Sign in as admin. The one-time password is in the log: run "docker compose logs pam-server" in ${dir}`);
+            log("     Then set a new password and add the TOTP code to an authenticator app.");
+        } else {
+            log("  2. Sign in as admin. Not the admin? Ask your PAM-server admin for your access key and skip step 3.");
+        }
+        log("  3. Go to Settings > Your access key. Click Create key, then Copy key.");
+        log("     The key stays hidden there and can be copied again any time; Rotate key replaces it.");
+        if (opts.yes) throw new Error("No access key given. Follow the steps above, then run setup again with --pam-token <key>, or paste the key into /plugin configure pam@balaji-g42 under Access key.");
+    }
+    const env: Env = {
+        PAM_SERVER_URL: url,
+        PAM_TOKEN: typeof token === "string" ? token : await askSecret("  Paste your access key")
+    };
+    if (typeof opts["pam-email"] === "string" || !claudeLoginEmail()) env.PAM_EMAIL = await flagOr("pam-email", "  Your email (no Claude login found)");
     return env;
 }
 
 async function chooseStore(docker: boolean): Promise<{ env: Env; local?: string }> {
-    log("memories are stored in PostgreSQL with pgvector, behind pREST");
-    const target = await choose("Where should the store run", ["local", "cloud", "pam-server"], docker ? "local" : "cloud", "target");
+    log("memories are kept by PAM-server; this machine connects to it with an access key");
+    const target = await choose("Where does PAM-server run", ["local", "pam-server"], docker ? "local" : "pam-server", "target");
     if (target === "local") {
-        if (!docker) throw new Error("Docker is not running. Start it, or use --target cloud.");
-        return { env: {}, local: "pgvector" };
+        if (!docker) throw new Error("Docker is not running. Start it, or use --target pam-server.");
+        return { env: { PAM_SERVER_URL: LOCAL_URL }, local: "pgvector" };
     }
-    if (target === "pam-server") {
-        const token = opts["pam-token"];
-        const env: Env = {
-            PAM_SERVER_URL: await flagOr("pam-server-url", "  PAM-server URL"),
-            PAM_TOKEN: typeof token === "string" ? token : await askSecret("  PAM-server token")
-        };
-        if (typeof opts["pam-email"] === "string" || !claudeLoginEmail()) env.PAM_EMAIL = await flagOr("pam-email", "  Your email (no Claude login found)");
-        return { env };
-    }
-    const key = opts["prest-jwt-key"];
-    return {
-        env: {
-            PREST_URL: await flagOr("prest-url", "  pREST URL"),
-            PREST_JWT_KEY: typeof key === "string" ? key : await askSecret("  pREST JWT key"),
-            PREST_DATABASE: await flagOr("prest-database", "  pREST database", "memory"),
-            PREST_REGISTER_ADMIN: await flagOr("prest-admin", "  pREST admin name", "admin")
-        }
-    };
+    return { env: await connect((await flagOr("pam-server-url", "  PAM-server URL")).replace(/\/+$/, "")) };
 }
 
 function modifiedConfig(): { env: Env; changed: string[] } {
@@ -297,7 +306,7 @@ function modifiedConfig(): { env: Env; changed: string[] } {
 }
 
 function plan(env: Env, local: string | undefined, legacy: string[]): string[] {
-    const lines = [local ? `store: local ${local} with Docker, files in ${path.join(CONFIG_DIR, "stack", local)}` : `store: ${describe(env)}`];
+    const lines = [local ? `start PAM-server with Docker at ${LOCAL_URL}, files in ${path.join(CONFIG_DIR, "stack", local)}, then ask for your access key` : `store: ${describe(env)}`];
     lines.push(`write ${CONFIG_FILE} (old copy kept as .bak)`);
     lines.push(`run: claude plugin marketplace add ${MARKETPLACE}`, `run: claude plugin install ${PLUGIN_ID}`);
     if (legacy.length) lines.push(`remove old entries from ${CLAUDE_JSON}: ${legacy.join(", ")}`);
@@ -316,41 +325,10 @@ function writeConfig(env: Env): () => void {
 }
 
 async function checkStore() {
-    const { client, readVectorSize } = await import("./init.js");
-    const config = (await import("./config.js")).default;
-    const { PrestVectorClient } = await import("./backends/prest.js");
-    if (config.PAM_SERVER_URL) {
-        const { forward } = await import("./remote.js");
-        const { text, isError } = await forward("code_graph", { project_name: CHECK_PROJECT, op: "stats" });
-        if (isError) throw new Error(text);
-        log("PAM-server reachable, token accepted");
-        return null;
-    }
-
-    let collections: Array<{ name: string }> = [];
-    for (let attempt = 1; ; attempt++) {
-        try {
-            if (client instanceof PrestVectorClient) await client.migrate();
-            collections = (await client.getCollections()).collections;
-            break;
-        } catch (error) {
-            if (attempt >= 30) throw new Error(`Store not reachable after 60 s: ${(error as Error).message}`);
-            await new Promise((resolve) => setTimeout(resolve, 2000));
-        }
-    }
-    log(`store reachable, ${collections.length} collections`);
-
-    const mismatched: string[] = [];
-    for (const { name } of collections.filter((c) => c.name.startsWith("memory_bank_") && !c.name.endsWith("_backup"))) {
-        const size = readVectorSize((await client.getCollection(name)).config?.params);
-        if (size !== undefined && size !== config.VECTOR_DIM) mismatched.push(`${name} (${size})`);
-    }
-    if (mismatched.length === 0) return client;
-
-    console.log(`\n  These collections do not match VECTOR_DIM=${config.VECTOR_DIM}: ${mismatched.join(", ")}`);
-    throw new Error(
-        "Nothing was changed in the store. Set VECTOR_DIM and EMBEDDING_MODEL to the values that created these collections."
-    );
+    const { forward } = await import("./remote.js");
+    const { text, isError } = await forward("code_graph", { project_name: CHECK_PROJECT, op: "stats" });
+    if (isError) throw new Error(text);
+    log("PAM-server reachable, token accepted");
 }
 
 export function mergeSettings() {
@@ -404,11 +382,8 @@ function register(legacy: string[]) {
     mergeSettings();
 }
 
-async function verify(client: { getCollections(): Promise<{ collections: Array<{ name: string }> }>; deleteCollection(name: string): Promise<unknown> } | null) {
-    const r = spawnSync(process.execPath, [path.join(PKG_ROOT, "dist", "cli.js"), client ? "context" : "stats", CHECK_PROJECT], { encoding: "utf8" });
-    for (const { name } of client ? (await client.getCollections()).collections : []) {
-        if (name.endsWith(`_${CHECK_PROJECT}`)) await client?.deleteCollection(name);
-    }
+function verify() {
+    const r = spawnSync(process.execPath, [path.join(PKG_ROOT, "dist", "cli.js"), "stats", CHECK_PROJECT], { encoding: "utf8" });
     if (r.status !== 0) throw new Error(`verify failed: ${(r.stderr || r.stdout).trim()}`);
     JSON.parse(r.stdout);
     log("verify passed: the CLI read config.json and reached the store");
@@ -453,20 +428,23 @@ export async function setup(argv: string[]) {
         }
 
         step(4, "Install and verify");
-        if (local) env = startStack(local);
+        if (local) {
+            const dir = startStack(local);
+            await waitForServer(LOCAL_URL);
+            env = await connect(LOCAL_URL, dir);
+        }
         env.MODE = "plugin";
         env.PAM_VERSION = VERSION;
 
         const restore = writeConfig(env);
-        let client;
         try {
-            client = await checkStore();
+            await checkStore();
         } catch (error) {
             restore();
             throw error;
         }
         if (!opts.modify) register(existing.legacy);
-        await verify(client);
+        verify();
         console.log(`\nDone (${describe(env)}). Restart Claude Code to load it.`);
     } finally {
         rl?.close();

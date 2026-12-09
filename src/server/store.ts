@@ -40,7 +40,18 @@ const SETUP: Array<[string, string]> = [
         key TEXT PRIMARY KEY,
         value JSONB NOT NULL,
         updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
-    )`]
+    )`],
+    ["setup_requests", `CREATE TABLE IF NOT EXISTS pam_requests (
+        id BIGSERIAL PRIMARY KEY,
+        at TIMESTAMPTZ NOT NULL DEFAULT now(),
+        user_name TEXT NOT NULL REFERENCES pam_users(name) ON DELETE CASCADE,
+        kind TEXT NOT NULL CHECK (kind IN ('password', 'ban-lift', 'un-kick')),
+        message TEXT NOT NULL DEFAULT '',
+        status TEXT NOT NULL DEFAULT 'open' CHECK (status IN ('open', 'done', 'dismissed')),
+        resolved_by TEXT,
+        resolved_at TIMESTAMPTZ
+    )`],
+    ["setup_requests_open", `CREATE UNIQUE INDEX IF NOT EXISTS pam_requests_one_open ON pam_requests (user_name, kind) WHERE status = 'open'`]
 ];
 
 const WRITES: Array<[string, string]> = [
@@ -58,8 +69,14 @@ const WRITES: Array<[string, string]> = [
     ["karma_put", `INSERT INTO pam_karma (user_name, state) VALUES ({{sqlVal "user"}}, {{sqlVal "state"}}::jsonb)
         ON CONFLICT (user_name) DO UPDATE SET state = EXCLUDED.state, updated_at = now()`],
     ["setting_put", `INSERT INTO pam_settings (key, value) VALUES ({{sqlVal "key"}}, {{sqlVal "value"}}::jsonb)
-        ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value, updated_at = now()`]
+        ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value, updated_at = now()`],
+    ["request_add", `INSERT INTO pam_requests (user_name, kind, message) SELECT name, {{sqlVal "kind"}}, {{sqlVal "message"}} FROM pam_users WHERE lower(name) = lower({{sqlVal "user"}})
+        ON CONFLICT (user_name, kind) WHERE status = 'open' DO UPDATE SET message = EXCLUDED.message, at = now()`],
+    ["request_resolve", `UPDATE pam_requests SET status = {{sqlVal "status"}}, resolved_by = {{sqlVal "actor"}}, resolved_at = now() WHERE id = {{sqlVal "id"}}::bigint AND status = 'open'`]
 ];
+
+const LIST_REQUESTS = `SELECT id, at, user_name, kind, message, status, resolved_by, resolved_at FROM pam_requests ORDER BY (status = 'open') DESC, id DESC LIMIT 200`;
+const REQUEST_GET = `SELECT id, user_name, kind, status FROM pam_requests WHERE id = {{sqlVal "id"}}::bigint`;
 
 const TOKEN_GRANTS = `SELECT r.project, r.role FROM pam_tokens t
     JOIN pam_roles r ON r.user_name = t.user_name
@@ -114,6 +131,8 @@ export async function ensureAuthSchema(): Promise<void> {
     await registerPrestQuery(LOCATION, "email_column", EMAIL_COLUMN);
     await registerPrestQuery(LOCATION, "list_projects", LIST_PROJECTS);
     await registerPrestQuery(LOCATION, "list_audit", LIST_AUDIT);
+    await registerPrestQuery(LOCATION, "list_requests", LIST_REQUESTS);
+    await registerPrestQuery(LOCATION, "request_get", REQUEST_GET);
     for (const [name, sql] of Object.entries({ mem_nodes: MEM_NODES, mem_by_ids: MEM_BY_IDS, mem_links: MEM_LINKS, mem_types: MEM_TYPES, code_nodes: CODE_NODES, code_by_ids: CODE_BY_IDS, code_count: CODE_COUNT, list_code_projects: LIST_CODE_PROJECTS })) {
         await registerPrestQuery(LOCATION, name, sql);
     }
@@ -171,6 +190,24 @@ export async function putSetting(key: string, value: Record<string, unknown>): P
 
 export async function audit(actor: string, action: string, target: string, detail: Record<string, unknown> = {}): Promise<void> {
     await execWrite(LOCATION, "audit_add", { actor, action, target, detail: JSON.stringify(detail) });
+}
+
+export type RequestKind = "password" | "ban-lift" | "un-kick";
+
+export async function addRequest(user: string, kind: RequestKind, message: string): Promise<void> {
+    await execWrite(LOCATION, "request_add", { user, kind, message });
+}
+
+export async function listRequests(): Promise<Array<Record<string, any>>> {
+    return execRead(LOCATION, "list_requests", {});
+}
+
+export async function getRequest(id: string): Promise<Record<string, any> | undefined> {
+    return (await execRead(LOCATION, "request_get", { id }))[0];
+}
+
+export async function resolveRequest(id: string, status: "done" | "dismissed", actor: string): Promise<void> {
+    await execWrite(LOCATION, "request_resolve", { id, status, actor });
 }
 
 export async function setRoles(user: string, grants: Grant[]): Promise<void> {

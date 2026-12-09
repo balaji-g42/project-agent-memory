@@ -283,7 +283,7 @@ export async function restoreFromArchive(project: string, ids: string[]): Promis
 }
 
 export async function purgeArchive(project: string, ids: string[]): Promise<number> {
-    if (!config.PAM_ADMIN_USER || currentUser() !== config.PAM_ADMIN_USER) throw new Error("Only the admin can purge archived entries.");
+    if (currentUser() !== config.PAM_ADMIN_USER) throw new Error("Only the admin can purge archived entries.");
     if (!(await archiveExists(project))) return 0;
     const archive = archiveName(project);
     let purged = 0;

@@ -1,7 +1,8 @@
-name: memory-postgres
+name: pam-server
 
 services:
   postgres:
+    container_name: pam-server-postgres
     image: pgvector/pgvector:0.8.7-pg17
     restart: unless-stopped
     command:
@@ -36,6 +37,7 @@ services:
     pids_limit: 200
 
   prest:
+    container_name: pam-server-prest
     image: prest/prest:v2.6.0
     restart: unless-stopped
     entrypoint: ["/bin/sh", "-c"]
@@ -72,12 +74,13 @@ services:
     depends_on:
       postgres:
         condition: service_healthy
-    cpus: "1.0"
+    cpus: "0.5"
     mem_limit: 512m
     mem_reservation: 256m
     pids_limit: 100
 
   pam-server:
+    container_name: pam-server
     image: ghcr.io/balaji-g42/project-agent-memory:latest
     restart: unless-stopped
     entrypoint: ["/bin/sh", "-c"]
@@ -92,9 +95,10 @@ services:
       - PREST_DATABASE=memory
       - PORT=8000
       - VECTOR_DIM=768
-      - EMBEDDING_PROVIDER=onnx
-      - PAM_ADMIN_USER=${PAM_ADMIN_USER:-}
-      - PAM_PUBLIC_URL=${PAM_PUBLIC_URL:-http://localhost:8000}
+      - EMBEDDING_PROVIDER=openai
+      - OPENAI_BASE_URL=http://tei:80/v1
+      - PAM_ADMIN_USER=admin
+      - PAM_PUBLIC_URL=http://localhost:8000
     ports:
       - "127.0.0.1:8000:8000"
     volumes:
@@ -108,10 +112,24 @@ services:
         condition: service_healthy
       prest:
         condition: service_started
-    cpus: "1.0"
+      tei:
+        condition: service_started
+    cpus: "0.5"
+    mem_limit: 512m
+    mem_reservation: 256m
+    pids_limit: 100
+
+  tei:
+    container_name: pam-server-tei
+    image: ghcr.io/huggingface/text-embeddings-inference:cpu-1.10
+    restart: unless-stopped
+    command: ["--model-id", "nomic-ai/nomic-embed-text-v1.5", "--max-batch-tokens", "4096", "--max-concurrent-requests", "16"]
+    volumes:
+      - ./tei_data:/data
+    cpus: "2.0"
     mem_limit: 1g
     mem_reservation: 512m
-    pids_limit: 100
+    pids_limit: 200
 
 secrets:
   postgres_password:

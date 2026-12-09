@@ -9,15 +9,43 @@ function clean(value) {
   return v && !v.startsWith("${") ? v : "";
 }
 
-function seedConfig(answers, version) {
+function target(answers) {
   const a = Object.fromEntries(Object.entries(answers).map(([k, v]) => [k, clean(v)]));
-  if (a.STORE !== "cloud" || !a.PREST_URL || !a.PREST_JWT_KEY || fs.existsSync(CONFIG_FILE)) return false;
+  const url = a.STORE === "local" ? "http://localhost:8000" : a.STORE === "pam-server" ? (a.PAM_SERVER_URL || "").replace(/\/+$/, "") : "";
+  return url && a.PAM_TOKEN ? { url, token: a.PAM_TOKEN } : null;
+}
+
+function readConfig() {
+  try {
+    const data = JSON.parse(fs.readFileSync(CONFIG_FILE, "utf8"));
+    return data && typeof data === "object" && !Array.isArray(data) ? data : null;
+  } catch {
+    return null;
+  }
+}
+
+function needsMigration(config) {
+  return Boolean(config && config.PREST_URL && !config.PAM_SERVER_URL);
+}
+
+function migrateConfig(answers) {
+  const config = readConfig();
+  const t = target(answers);
+  if (!needsMigration(config) || !t) return false;
+  fs.copyFileSync(CONFIG_FILE, CONFIG_FILE + ".bak");
+  const kept = Object.fromEntries(Object.entries(config).filter(([k]) => !k.startsWith("PREST_")));
+  const next = { PAM_SERVER_URL: t.url, PAM_TOKEN: t.token, ...kept };
+  fs.writeFileSync(CONFIG_FILE, JSON.stringify(next, null, 2) + "\n", { encoding: "utf8", mode: 0o600 });
+  return true;
+}
+
+function seedConfig(answers, version) {
+  const t = target(answers);
+  if (!t || fs.existsSync(CONFIG_FILE)) return false;
   fs.mkdirSync(path.dirname(CONFIG_FILE), { recursive: true });
   const config = {
-    PREST_URL: a.PREST_URL,
-    PREST_JWT_KEY: a.PREST_JWT_KEY,
-    PREST_DATABASE: a.PREST_DATABASE || "memory",
-    PREST_REGISTER_ADMIN: a.PREST_ADMIN || "admin",
+    PAM_SERVER_URL: t.url,
+    PAM_TOKEN: t.token,
     MODE: "plugin",
     PAM_VERSION: version,
   };
@@ -31,8 +59,8 @@ function seedConfig(answers, version) {
 }
 
 function answersFrom(env, prefix) {
-  const keys = ["STORE", "PREST_URL", "PREST_JWT_KEY", "PREST_DATABASE", "PREST_ADMIN"];
+  const keys = ["STORE", "PAM_SERVER_URL", "PAM_TOKEN"];
   return Object.fromEntries(keys.map((k) => [k, env[prefix + k]]));
 }
 
-module.exports = { CONFIG_FILE, seedConfig, answersFrom, clean };
+module.exports = { CONFIG_FILE, seedConfig, migrateConfig, needsMigration, readConfig, answersFrom, clean };

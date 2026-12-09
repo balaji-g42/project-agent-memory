@@ -34,29 +34,30 @@ describe('parseArgs', () => {
         expect(setup.parseArgs(['--modify'])).toEqual({ modify: true });
     });
 
-    it('accepts --prest-url with a value', () => {
-        expect(setup.parseArgs(['--prest-url', 'https://p.example', '--yes'])).toEqual({ 'prest-url': 'https://p.example', yes: true });
+    it('accepts --pam-server-url with a value', () => {
+        expect(setup.parseArgs(['--pam-server-url', 'https://p.example', '--yes'])).toEqual({ 'pam-server-url': 'https://p.example', yes: true });
     });
 
-    it('rejects --prest-url without a value', () => {
-        expect(() => setup.parseArgs(['--prest-url'])).toThrow('Unknown or incomplete option');
+    it('rejects --pam-server-url without a value', () => {
+        expect(() => setup.parseArgs(['--pam-server-url'])).toThrow('Unknown or incomplete option');
     });
 
     it('rejects removed and unknown options', () => {
         expect(() => setup.parseArgs(['--mode', 'mcp'])).toThrow('Unknown or incomplete option');
+        expect(() => setup.parseArgs(['--prest-url', 'https://p.example'])).toThrow('Unknown or incomplete option');
         expect(() => setup.parseArgs(['--nope'])).toThrow('Unknown or incomplete option');
     });
 });
 
 describe('pick', () => {
-    const options = ['local', 'cloud'];
+    const options = ['local', 'pam-server'];
 
     it('accepts a menu number', () => {
-        expect(setup.pick('2', options)).toBe('cloud');
+        expect(setup.pick('2', options)).toBe('pam-server');
     });
 
     it('rejects names, out-of-range and non-integer numbers', () => {
-        expect(setup.pick('cloud', options)).toBeUndefined();
+        expect(setup.pick('pam-server', options)).toBeUndefined();
         expect(setup.pick('0', options)).toBeUndefined();
         expect(setup.pick('3', options)).toBeUndefined();
         expect(setup.pick('1.5', options)).toBeUndefined();

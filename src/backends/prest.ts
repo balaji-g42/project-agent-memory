@@ -1,6 +1,7 @@
 import axios from "axios";
 import config from "../config.js";
 import type { VectorClient } from "../types.js";
+import { pending } from "../vectorRequest.js";
 import {
     toVectorHeaderValue,
     parseVector,
@@ -82,6 +83,7 @@ async function execWrite(
     params: Record<string, string | number | string[] | undefined>,
     extraHeaders?: Record<string, string>
 ): Promise<any> {
+    if (pending()) return null;
     const qs = buildParams(params);
     const { data } = await axios.post(
         `${baseUrl()}/_QUERIES/${config.PREST_DATABASE}/${location}/${name}?${qs.toString()}`,

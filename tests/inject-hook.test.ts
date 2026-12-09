@@ -351,25 +351,26 @@ describe('not set up (no config.json)', () => {
         expect(bare({ hook_event_name: 'SessionStart', cwd: project }, { CLAUDE_PLUGIN_OPTION_STORE: 'local' })).toContain('pam:pam-local-setup');
     });
 
-    it('SessionStart seeds config.json from cloud dialog answers', () => {
+    it.each([
+        ['pam-server', { CLAUDE_PLUGIN_OPTION_STORE: 'pam-server', CLAUDE_PLUGIN_OPTION_PAM_SERVER_URL: 'https://x.example/pam-server/' }, 'https://x.example/pam-server'],
+        ['local', { CLAUDE_PLUGIN_OPTION_STORE: 'local', CLAUDE_PLUGIN_OPTION_PAM_SERVER_URL: '${user_config.pam_server_url}' }, 'http://localhost:8000']
+    ])('SessionStart seeds config.json from %s dialog answers', (_name, extra, url) => {
         let seeded = '';
         fs.renameSync(configFile, `${configFile}.off`);
         try {
-            run({ hook_event_name: 'SessionStart', cwd: project }, {
-                PREST_URL: '', PAM_SERVER_URL: '', CLAUDE_PLUGIN_OPTION_STORE: 'cloud', CLAUDE_PLUGIN_OPTION_PREST_URL: 'http://127.0.0.1:1',
-                CLAUDE_PLUGIN_OPTION_PREST_JWT_KEY: 'k', CLAUDE_PLUGIN_OPTION_PREST_DATABASE: '${user_config.prest_database}'
-            });
+            run({ hook_event_name: 'SessionStart', cwd: project }, { PREST_URL: '', PAM_SERVER_URL: '', CLAUDE_PLUGIN_OPTION_PAM_TOKEN: 'k', ...extra });
             seeded = fs.readFileSync(configFile, 'utf8');
         } finally {
             fs.rmSync(configFile, { force: true });
             fs.renameSync(`${configFile}.off`, configFile);
         }
-        expect(JSON.parse(seeded)).toMatchObject({ PREST_URL: 'http://127.0.0.1:1', PREST_JWT_KEY: 'k', PREST_DATABASE: 'memory', PREST_REGISTER_ADMIN: 'admin' });
+        expect(JSON.parse(seeded)).toMatchObject({ PAM_SERVER_URL: url, PAM_TOKEN: 'k', MODE: 'plugin' });
     });
 
     it.each([
-        ['local store', { CLAUDE_PLUGIN_OPTION_STORE: 'local', CLAUDE_PLUGIN_OPTION_PREST_URL: 'http://127.0.0.1:1', CLAUDE_PLUGIN_OPTION_PREST_JWT_KEY: 'k' }],
-        ['cloud without a key', { CLAUDE_PLUGIN_OPTION_STORE: 'cloud', CLAUDE_PLUGIN_OPTION_PREST_URL: 'http://127.0.0.1:1', CLAUDE_PLUGIN_OPTION_PREST_JWT_KEY: '${user_config.prest_jwt_key}' }]
+        ['local without a key', { CLAUDE_PLUGIN_OPTION_STORE: 'local', CLAUDE_PLUGIN_OPTION_PAM_TOKEN: '${user_config.pam_token}' }],
+        ['pam-server without a key', { CLAUDE_PLUGIN_OPTION_STORE: 'pam-server', CLAUDE_PLUGIN_OPTION_PAM_SERVER_URL: 'http://127.0.0.1:1', CLAUDE_PLUGIN_OPTION_PAM_TOKEN: '${user_config.pam_token}' }],
+        ['pam-server without a URL', { CLAUDE_PLUGIN_OPTION_STORE: 'pam-server', CLAUDE_PLUGIN_OPTION_PAM_TOKEN: 'k' }]
     ])('SessionStart with %s writes no config.json', (_name, extra) => {
         let written = true;
         fs.renameSync(configFile, `${configFile}.off`);
@@ -385,10 +386,35 @@ describe('not set up (no config.json)', () => {
 
     it('seeding never overwrites an existing config.json', () => {
         const seed = path.resolve('bin', 'seed-config.cjs').replace(/\\/g, '/');
-        const script = `process.stdout.write(String(require("${seed}").seedConfig({ STORE: "cloud", PREST_URL: "http://x", PREST_JWT_KEY: "k" }, "1.0.0")))`;
+        const script = `process.stdout.write(String(require("${seed}").seedConfig({ STORE: "pam-server", PAM_SERVER_URL: "http://x", PAM_TOKEN: "k" }, "1.0.0")))`;
         const res = spawnSync('node', ['-e', script], { env: { ...process.env, HOME: home, USERPROFILE: home }, encoding: 'utf8' });
         expect(res.stdout).toBe('false');
         expect(fs.readFileSync(configFile, 'utf8')).toBe('{}');
+    });
+
+    it.each([
+        ['with dialog answers', { CLAUDE_PLUGIN_OPTION_STORE: 'pam-server', CLAUDE_PLUGIN_OPTION_PAM_SERVER_URL: 'https://x.example/pam-server/', CLAUDE_PLUGIN_OPTION_PAM_TOKEN: 'k' }, 'PAM MOVED TO PAM-SERVER'],
+        ['without dialog answers', { CLAUDE_PLUGIN_OPTION_STORE: 'pam-server', CLAUDE_PLUGIN_OPTION_PAM_TOKEN: '${user_config.pam_token}' }, 'PAM UPDATE NEEDS ONE STEP']
+    ])('SessionStart migrates a pREST config.json %s', (_name, extra, note) => {
+        const old = { PREST_URL: 'http://127.0.0.1:1', PREST_JWT_KEY: 'j', PREST_DATABASE: 'memory', UPDATE_CHECK: 'false' };
+        fs.writeFileSync(configFile, JSON.stringify(old));
+        let out = '', after = '', bak = '';
+        try {
+            out = run({ hook_event_name: 'SessionStart', cwd: project }, { PREST_URL: '', PAM_SERVER_URL: '', ...extra });
+            after = fs.readFileSync(configFile, 'utf8');
+            bak = fs.existsSync(`${configFile}.bak`) ? fs.readFileSync(`${configFile}.bak`, 'utf8') : '';
+        } finally {
+            fs.rmSync(`${configFile}.bak`, { force: true });
+            fs.writeFileSync(configFile, '{}');
+        }
+        expect(out).toContain(note);
+        if (note === 'PAM MOVED TO PAM-SERVER') {
+            expect(JSON.parse(after)).toEqual({ PAM_SERVER_URL: 'https://x.example/pam-server', PAM_TOKEN: 'k', UPDATE_CHECK: 'false' });
+            expect(JSON.parse(bak)).toEqual(old);
+        } else {
+            expect(JSON.parse(after)).toEqual(old);
+            expect(bak).toBe('');
+        }
     });
 
     it('other events stay silent so the Stop block cannot loop', () => {

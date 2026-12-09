@@ -36,13 +36,15 @@ On Linux x64, prefix it with `ONNXRUNTIME_NODE_INSTALL_CUDA=skip`. PAM embeds on
 The wizard runs in four steps. Answer each question with its number, or Enter for the default. Nothing is changed until you confirm in step 3. PAM installs as a Claude Code plugin only, because its hooks need it.
 
 1. **Check this machine** - Node.js 18+, the `claude` CLI and Docker. A missing `claude` CLI stops the wizard with how to fix it.
-2. **Storage** - PostgreSQL with pgvector behind pREST:
-   1. Local - hive for this machine only, needs Docker. Starts the stack from `~/mcp/project-agent-memory/stack/pgvector/` and generates its secrets.
-   2. Cloud - hive for all your machines, self-hostable. Asks the pREST URL, the JWT key (masked while you type), the database (default `memory`) and the admin name (default `admin`).
+2. **Storage** - every install is a client of a PAM-server. Your access key decides your role on the server.
+   1. Local - runs PAM-server on this machine with Docker (PostgreSQL with pgvector, pREST, PAM-server and TEI), from `~/mcp/project-agent-memory/stack/pgvector/` with generated secrets. The URL is `http://localhost:8000`.
+   2. PAM-server - connects to a PAM-server that already runs elsewhere. Asks its public URL, for example `https://pam.example.com` or `https://example.com/pam-server`.
 
-   Local is the default when Docker is running, otherwise Cloud. If `~/mcp/project-agent-memory/config.json` exists, you choose 1) replace or 2) cancel and exit.
+   Local is the default when Docker is running, otherwise PAM-server. If `~/mcp/project-agent-memory/config.json` exists, you choose 1) replace or 2) cancel and exit.
 3. **Review** - lists every file it will write and every command it will run. Answer 2) no to stop with nothing changed.
-4. **Install and verify** - starts the local store if chosen, writes `config.json`, installs the plugin (`claude plugin marketplace add` and `claude plugin install`), removes old mcp-mode entries and hooks (with backups), and checks the store with a test read.
+4. **Install and verify** - for Local, starts the stack and waits for PAM-server. Then it prints how to get your access key, asks for it (masked while you type), and asks your email only when no Claude login is found. It writes `config.json`, installs the plugin (`claude plugin marketplace add` and `claude plugin install`), removes old mcp-mode entries and hooks (with backups), and checks the server with a test read.
+
+To get the access key, open `<PAM-server URL>/ui/console` and sign in. On a new Local stack, sign in as `admin` with the one-time password the wizard prints (it is also in `docker compose logs pam-server`), then set a new password and TOTP. Go to Settings > Your access key, click Create key, then Copy key. The key stays hidden there and can be copied again any time; Rotate key replaces it and Revoke ends it. Only the admin signs in to the Console; every other user gets their key from the admin.
 
 Restart Claude Code when it prints `Done`. Running `npx -y project-agent-memory` with no arguments in a terminal, with no `config.json` yet, also starts the wizard.
 
@@ -50,11 +52,13 @@ Flags skip the matching question. With `--yes`, every other question takes its d
 
 | Flag | Values |
 |---|---|
-| `--target` | `local`, `cloud` or `pam-server` |
-| `--prest-url`, `--prest-jwt-key`, `--prest-database`, `--prest-admin` | cloud pREST |
+| `--target` | `local` or `pam-server` |
+| `--pam-server-url` | PAM-server public URL (`pam-server` target) |
+| `--pam-token` | your access key |
+| `--pam-email` | your email, only needed with no Claude login |
 | `--replace-memory` | replace an existing `config.json` without asking |
-| `--modify` | with one or more `--prest-*` flags: change only those keys in `config.json` (old copy kept as `.bak`) |
-| `--yes` | no prompts |
+| `--modify` | with one or more `--pam-*` flags: change only those keys in `config.json` (old copy kept as `.bak`) |
+| `--yes` | no prompts; without `--pam-token` it stops after the Console steps |
 
 ### Manual install
 
@@ -75,11 +79,11 @@ Installing from `/plugin` opens a dialog (needs Claude Code v2.1.271 or later):
 
 | Field | Meaning |
 |---|---|
-| Store | `cloud` (default) or `local` |
-| pREST URL, pREST JWT key | cloud only; the key is masked and kept in Claude Code's secure storage |
-| pREST database, pREST admin name | cloud only; default `memory` and `admin` |
+| Store | `pam-server` (default) or `local` |
+| PAM-server URL | `pam-server` only; `local` uses `http://localhost:8000` |
+| Access key | from the Console (Settings > Create key > Copy key); masked and kept in Claude Code's secure storage |
 
-The answers are used once: on first start, cloud with a URL and key writes `~/mcp/project-agent-memory/config.json`, which is the only file PAM reads afterwards. With `local`, or a missing URL or key, Claude tells you at session start what to run. Change values later with `/plugin configure pam@balaji-g42` only before `config.json` exists; after that, edit it or run `npx -y project-agent-memory setup --modify --prest-url <url>`.
+The answers are used once: on first start, a URL and key write `~/mcp/project-agent-memory/config.json`, which is the only file PAM reads afterwards. With `local` and no key yet, Claude offers at session start to start the stack, then tells you to copy the key from the Console into `/plugin configure pam@balaji-g42`. With a missing URL or key, Claude tells you what to fill in. Change values later with `/plugin configure pam@balaji-g42` only before `config.json` exists; after that, edit it or run `npx -y project-agent-memory setup --modify --pam-token <key>`.
 
 Updates: third-party marketplaces do not auto-update by default. Turn it on once with `/plugin marketplace configure balaji-g42`, or in `settings.json`:
 
@@ -96,7 +100,7 @@ git clone https://github.com/balaji-g42/project-agent-memory
 claude --plugin-dir ./project-agent-memory
 ```
 
-The server, the CLI and the hooks read their settings from `~/mcp/project-agent-memory/config.json` (keys match the environment variables below, e.g. `{"PREST_URL": "...", "PREST_JWT_KEY": "..."}`). A non-empty environment variable overrides the file; defaults apply when neither is set. Validate the manifest any time with `claude plugin validate .`.
+The server, the CLI and the hooks read their settings from `~/mcp/project-agent-memory/config.json` (keys match the environment variables below, e.g. `{"PAM_SERVER_URL": "...", "PAM_TOKEN": "..."}`). A non-empty environment variable overrides the file; defaults apply when neither is set. Validate the manifest any time with `claude plugin validate .`.
 
 Includes: `.mcp.json` (server registration), `skill/` (agent skill), `hooks/` (`SessionStart` / `PostToolUse` / `Stop`), `commands/memory-sync.md` (`/memory-sync`).
 
@@ -104,16 +108,20 @@ Includes: `.mcp.json` (server registration), `skill/` (agent skill), `hooks/` (`
 
 ### 1. Store
 
-PAM stores memories in PostgreSQL with the `vector` (pgvector) extension. The server doesn't connect to Postgres directly - it goes through [pREST](https://prest.dev), which exposes registered SQL queries over HTTP.
+PAM stores memories in PostgreSQL with the `vector` (pgvector) extension. Clients talk only to PAM-server. PAM-server doesn't connect to Postgres directly - it goes through [pREST](https://prest.dev), which exposes registered SQL queries over HTTP.
 
-`setup` with the Local store starts both in Docker from [`stack/pgvector/compose.yml`](stack/pgvector/compose.yml), copied to `~/mcp/project-agent-memory/stack/pgvector/` with generated secrets. To run your own store, use that file as the template. Point PAM at it with:
+`setup` with the Local store starts the whole stack in Docker from [`stack/pgvector/compose.yml`](stack/pgvector/compose.yml), copied to `~/mcp/project-agent-memory/stack/pgvector/` with generated secrets. Use the same file to deploy a shared PAM-server.
 
-```env
-PREST_URL=http://localhost:3000
-PREST_JWT_KEY=change-me
-PREST_REGISTER_ADMIN=admin
-PREST_DATABASE=memory
-```
+### Deploy PAM-server
+
+1. Copy `stack/pgvector/` to the server. Write one random value into each file under `secrets/`: `postgres_password.txt`, `prest_jwt_key.txt`, `pam_server_key.txt`, `pam_auth_db_password.txt` (for example `openssl rand -hex 32 > secrets/pam_server_key.txt`).
+2. Settings sit directly in `compose.yml`; only secrets live in files. Set `PAM_PUBLIC_URL` on the `pam-server` service to the URL users open, for example `https://pam.example.com` or `https://example.com/pam-server`. `PAM_ADMIN_USER` is the admin's user name, `admin` when not set.
+3. `docker compose up -d`. The stack is named `pam-server`; PAM-server listens on `127.0.0.1:8000`.
+4. Reverse proxy: forward the public URL to `127.0.0.1:8000`. For a sub-path, strip the prefix before forwarding (`/pam-server/call` reaches PAM-server as `/call`). The bare public URL redirects to the Console, and clients call `<public URL>/call`.
+5. First sign-in: `docker compose logs pam-server` shows the one-time admin password. Open `<public URL>/ui/console`, sign in as `admin`, set a new password and TOTP.
+6. Add each user in the Console (Users). The Console shows their access key once; give it to them. Rotate it there if they lose it. Each user then runs `setup` with the PAM-server target and pastes the key.
+
+Limits in `compose.yml` fit a small host: postgres 1 CPU and 1 GB, pREST and PAM-server 0.5 CPU and 512 MB each, TEI 2 CPUs and 1 GB with 16 requests at a time.
 
 The tables (`memory_collections`, `memory_points`, `pam_users`, `pam_roles`, `pam_tokens`) and the registered pREST queries are created by `pam-server migrate`. PAM-server runs it on every start and `setup` runs it for a local store. When several PAM-server copies share one database, run `pam-server migrate` once, then start each copy with `pam-server serve --skip-migrate`; copies migrating at the same moment fail with "tuple concurrently updated". Clients never register queries at runtime. `PREST_JWT_KEY` must match the key pREST's own config was started with (used to sign the admin bearer token for registered-query calls). If you have existing data in Qdrant, move it with [Migrating Qdrant data into Postgres](#migrating-qdrant-data-into-postgres) below.
 
@@ -123,10 +131,11 @@ For a team, run PAM-server in front of pREST (the `pam-server` service in the sa
 
 - Issue a token: `docker compose exec pam-server node dist/server/index.js user add alice --projects my-app:rw,docs:r`. Roles are `r`, `rw` and `admin`; `*` means every project.
 - Revoke it: `docker compose exec pam-server node dist/server/index.js token revoke <jti>`.
-- Client: `npx project-agent-memory setup --target pam-server --pam-server-url https://pam.example.com --pam-token <token>`. mem then forwards every call to PAM-server and holds no pREST key.
+- Client: `npx project-agent-memory setup --target pam-server --pam-server-url https://pam.example.com --pam-token <key>`. mem then forwards every call to PAM-server and holds no pREST key.
 - `code_graph` is open to every verified user on any project.
 - pREST lets only two users in: `admin` (migrate and the user, role and token tables) and `pam-server-app` (memory queries only). Table endpoints are closed.
-- Admin: set `PAM_ADMIN_USER` on pam-server to the admin's user name. Only that user may purge archives, delete other users' entries, and receive a kicked-off user's public memory.
+- Embeddings: the client's `EMBED_ON` key picks where text is embedded. With `local` (the default) the client embeds on its own machine (ONNX, q8 by default) and sends the vectors with each call: PAM-server answers `428` with the texts it needs, the client embeds them and repeats the call. With `server`, or when local embedding fails, PAM-server embeds with its own provider (for example TEI through `EMBEDDING_PROVIDER=openai` and `OPENAI_BASE_URL`); Console edits always embed on PAM-server. PAM-server refuses client vectors from a different `EMBEDDING_MODEL` or of the wrong size.
+- Admin: `PAM_ADMIN_USER` on pam-server is the admin's user name, `admin` when not set. Only that user may purge archives, delete other users' entries, and receive a kicked-off user's public memory.
 - Give and take (karma): each public entry earns 1 karma. After 3 private writes with no public share, the response carries `PAM_FORCED_SYNC` and the plugin hook asks the agent to run `/memory-sync`. Refusing the sync (reported by the hook in auto mode, or seen as the next hive read with the sync still pending) bans hive reads for 5 hours; 3 forced syncs in a row do the same. Bans double while earlier bans are active. A public entry lifts a minor ban.
 - Serious flags (secret upload, access to a project with no role, memory tampering) ban at once. High (20 karma) and Highest (100 karma) halve minor bans while no serious flag is active. Minor flags expire after 90 days, serious ones after 1 year.
 - Every response carries the user's standing: good, limited, very limited, at risk, or stranger. A fully private project cannot read other projects.

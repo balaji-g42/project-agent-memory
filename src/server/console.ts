@@ -2,9 +2,27 @@ import { signUserToken, type Grant, type Role } from "./auth.js";
 import { emptyState, standing, banned, BASE_BAN_MS, EXPIRY, FORCED_SYNC_LIMIT, HIGHEST_KARMA, HIGH_KARMA, KICK_AFTER_BANS, PRIVATE_LIMIT } from "./karma.js";
 import { buildFlags } from "../buildFlags.js";
 import { tuning, TUNING_RANGE, type Tuning } from "../constants.js";
-import { addToken, addUser, audit, clearEmail, deleteUser, graphRead, listAudit, listProjectNames, listUsers, revokeToken, revokeUserTokens, saveKarma, setRoles, putSetting } from "./store.js";
+import { addRequest, addToken, addUser, audit, clearEmail, deleteUser, getRequest, graphRead, listAudit, listProjectNames, listRequests, listUsers, loadKarma, resolveRequest, revokeToken, revokeUserTokens, saveKarma, setRoles, putSetting } from "./store.js";
+import { generatePassword } from "./admin.js";
 
-export type ConsoleContext = { key: string; actor: string; kickOff: (user: string) => Promise<void>; makePersonal: (user: string) => Promise<void> };
+export type ConsoleContext = {
+    key: string;
+    actor: string;
+    kickOff: (user: string) => Promise<void>;
+    makePersonal: (user: string) => Promise<void>;
+    createLogin?: (user: string, password: string) => Promise<void>;
+    deleteLogin?: (user: string) => Promise<void>;
+    setPassword?: (user: string, password: string) => Promise<boolean>;
+};
+
+export const USER_PATHS = new Set(["me", "graph/projects", "graph/code", "graph/code/nodes", "me/token", "me/token/copy", "me/request"]);
+const MESSAGE_LIMIT = 1000;
+
+function pickPassword(body: any): string | { error: string } {
+    if (body?.generate === true) return generatePassword();
+    if (typeof body?.password !== "string" || body.password.length < 12) return { error: "type a password of 12 or more characters, or choose generate" };
+    return body.password;
+}
 export type ConsoleResult = { status: number; data?: unknown; reason?: string };
 
 const NAME = /^[a-z0-9._-]{1,64}$/i;
@@ -30,8 +48,9 @@ async function findUser(name: unknown) {
 
 const MAX_IDS = 200;
 
-export async function consoleGet(path: string, query: URLSearchParams = new URLSearchParams()): Promise<ConsoleResult> {
+export async function consoleGet(path: string, query: URLSearchParams = new URLSearchParams(), actor = ""): Promise<ConsoleResult> {
     const project = query.get("project") ?? "";
+    if (path === "me") return { status: 200, data: { tokens: (await findUser(actor))?.tokens ?? [] } };
     if (path === "graph/projects") {
         const [memory, code] = await Promise.all([listProjectNames(), graphRead("list_code_projects", {})]);
         return { status: 200, data: { memory, code: code.map(r => String(r.project)) } };
@@ -78,6 +97,7 @@ export async function consoleGet(path: string, query: URLSearchParams = new URLS
     }
     if (path === "projects") return { status: 200, data: { projects: await listProjectNames() } };
     if (path === "audit") return { status: 200, data: { rows: await listAudit() } };
+    if (path === "requests") return { status: 200, data: { rows: await listRequests() } };
     if (path === "settings") return {
         status: 200,
         data: {
@@ -107,11 +127,30 @@ export async function consolePost(path: string, body: any, ctx: ConsoleContext):
         if (await findUser(name)) return { status: 409, reason: `${name} already exists` };
         const grants = parseGrantList(body.grants);
         if (typeof grants === "string") return { status: 400, reason: grants };
+        const password = ctx.createLogin ? pickPassword(body) : undefined;
+        if (typeof password === "object") return { status: 400, reason: password.error };
         const { token, jti } = signUserToken(ctx.key, name);
         await addUser(name, grants, jti);
         await ctx.makePersonal(name);
-        await audit(ctx.actor, "add user", name, { grants });
-        return { status: 200, data: { token } };
+        if (password) await ctx.createLogin!(name, password);
+        await audit(ctx.actor, "add user", name, { grants, password: password ? (body.generate ? "generated" : "typed") : "none" });
+        return { status: 200, data: { token, password } };
+    }
+    if (path === "me/request") {
+        const message = typeof body?.message === "string" ? body.message.slice(0, MESSAGE_LIMIT) : "";
+        if (!banned(await loadKarma(ctx.actor), Date.now())) return { status: 409, reason: "you are not banned" };
+        await addRequest(ctx.actor, "ban-lift", message);
+        await audit(ctx.actor, "request ban lift", ctx.actor);
+        return { status: 200, data: {} };
+    }
+    if (path === "requests/resolve") {
+        const request = typeof body?.id === "string" || typeof body?.id === "number" ? await getRequest(String(body.id)) : undefined;
+        if (!request) return { status: 404, reason: "no such request" };
+        if (request.status !== "open") return { status: 409, reason: "request is already closed" };
+        if (body.status !== "done" && body.status !== "dismissed") return { status: 400, reason: "status must be done or dismissed" };
+        await resolveRequest(String(request.id), body.status, ctx.actor);
+        await audit(ctx.actor, `request ${body.status}`, String(request.user_name), { id: request.id, kind: request.kind });
+        return { status: 200, data: {} };
     }
     if (path === "token/revoke") {
         const user = (await listUsers()).find(u => u.tokens.some(t => t.jti === body?.jti));
@@ -135,6 +174,13 @@ export async function consolePost(path: string, body: any, ctx: ConsoleContext):
         await audit(ctx.actor, "change settings", "server", { from: { ...tuning }, to: next });
         Object.assign(tuning, next);
         return { status: 200, data: { tuning } };
+    }
+    if (path === "me/token/copy") {
+        const me = (await listUsers()).find(u => u.name === ctx.actor);
+        const active = me?.tokens.find(t => !t.revoked_at);
+        if (!active) return { status: 404, reason: "you have no active key; create one first" };
+        await audit(ctx.actor, "copy own key", ctx.actor, { jti: active.jti });
+        return { status: 200, data: { token: signUserToken(ctx.key, ctx.actor, active.jti).token } };
     }
     if (path === "me/token") {
         await revokeUserTokens(ctx.actor);
@@ -168,6 +214,20 @@ export async function consolePost(path: string, body: any, ctx: ConsoleContext):
         await audit(ctx.actor, "reissue token", user.name, { jti });
         return { status: 200, data: { token } };
     }
+    if (path === "password/reset") {
+        if (!ctx.setPassword) return { status: 409, reason: "Console sign-in is off on this server" };
+        const password = pickPassword(body);
+        if (typeof password === "object") return { status: 400, reason: password.error };
+        if (!(await ctx.setPassword(user.name, password)) && ctx.createLogin) await ctx.createLogin(user.name, password);
+        await audit(ctx.actor, "reset password", user.name, { password: body.generate ? "generated" : "typed" });
+        return { status: 200, data: { password } };
+    }
+    if (path === "ban/reset") {
+        if (!banned(user.karma, Date.now())) return { status: 409, reason: `${user.name} is not banned` };
+        await saveKarma(user.name, { ...user.karma, banUntil: null, banSerious: false });
+        await audit(ctx.actor, "reset ban", user.name, { until: user.karma.banUntil });
+        return { status: 200, data: {} };
+    }
     if (path === "kick") {
         if (user.karma.kicked) return { status: 409, reason: `${user.name} is already kicked` };
         await ctx.kickOff(user.name);
@@ -183,6 +243,7 @@ export async function consolePost(path: string, body: any, ctx: ConsoleContext):
     if (path === "delete") {
         if (!user.karma.kicked) await ctx.kickOff(user.name);
         await deleteUser(user.name);
+        await ctx.deleteLogin?.(user.name);
         await audit(ctx.actor, "delete user", user.name, { roles: user.roles });
         return { status: 200, data: {} };
     }

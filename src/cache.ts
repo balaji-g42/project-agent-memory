@@ -1,6 +1,7 @@
 import { createHash } from 'crypto';
 import config from './config.js';
 import type { CacheItem } from './types.js';
+import { pending } from './vectorRequest.js';
 
 const hashText = (text: string): string => createHash('sha256').update(text).digest('hex');
 
@@ -116,6 +117,7 @@ export const cacheUtils = {
      * Set cached value with TTL
      */
     setCached: <T>(cache: LRUCache<T>, key: string, value: T, ttl?: number): void => {
+        if (pending()) return;
         cache.set(key, value, ttl);
     },
 

@@ -13,10 +13,9 @@ function hmac(key: string, data: string): Buffer {
     return createHmac("sha256", key).update(data).digest();
 }
 
-export function signUserToken(key: string, user: string): { token: string; jti: string } {
-    const jti = randomUUID();
+export function signUserToken(key: string, user: string, jti: string = randomUUID()): { token: string; jti: string } {
     const header = base64url(JSON.stringify({ alg: "HS256", typ: "JWT" }));
-    const payload = base64url(JSON.stringify({ sub: user, jti, iat: Math.floor(Date.now() / 1000) }));
+    const payload = base64url(JSON.stringify({ sub: user, jti }));
     return { token: `${header}.${payload}.${base64url(hmac(key, `${header}.${payload}`))}`, jti };
 }
 

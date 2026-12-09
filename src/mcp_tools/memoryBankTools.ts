@@ -556,7 +556,7 @@ async function updateMemory(projectName: string, memoryId: string, content?: str
 }
 
 function assertCanDelete(records: Array<{ id: string | number; payload?: Record<string, any> | null }>): void {
-    if (config.PAM_ADMIN_USER && currentUser() === config.PAM_ADMIN_USER) return;
+    if (currentUser() === config.PAM_ADMIN_USER) return;
     const refused = records.filter(record => {
         const author = record.payload?.created_by_user ?? record.payload?.written_by_user;
         return author && author !== currentUser();

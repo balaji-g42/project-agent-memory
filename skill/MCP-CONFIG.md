@@ -58,6 +58,7 @@ Requires the `vector` extension. Tables `memory_collections` and `memory_points`
 |----------|---------|-------------|
 | `EMBEDDING_PROVIDER` | `onnx` | `onnx`, `openai`, `gemini`, `openrouter` |
 | `EMBEDDING_MODEL` | `nomic-ai/nomic-embed-text-v1.5` | Model id for the chosen provider |
+| `EMBED_ON` | `local` | Hive client only: `local` embeds on this machine, `server` asks PAM-server to embed; a failed local embed falls back to PAM-server |
 | `ONNX_MODEL_CACHE_DIR` | `~/mcp/project-agent-memory/models` | Where the ONNX model is cached |
 | `ONNX_DTYPE` | `q8` | Quantization: `q8`, `q4`, `fp16`, `fp32` |
 | `OPENAI_BASE_URL` | `https://api.openai.com/v1` | Endpoint for the `openai` provider |

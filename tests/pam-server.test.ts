@@ -11,6 +11,7 @@ import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
 import { denied, parseGrants, requiredAccess, signUserToken, verifyUserToken } from '../src/server/auth.js';
 import { currentUser, userContext, USER_ID } from '../src/identity.js';
+import { pathToFileURL } from 'url';
 
 const KEY = 'k'.repeat(40);
 
@@ -92,14 +93,16 @@ live('pam-server over HTTP', () => {
             return '';
         }
     };
-    const call = async (token: string, tool: string, args: unknown, email = emailOf(token)) => {
-        const res = await fetch(`http://127.0.0.1:${PORT}/call`, {
+    const post = async (token: string, tool: string, args: unknown, email = emailOf(token), extra: Record<string, unknown> = {}, port = PORT) => {
+        const res = await fetch(`http://127.0.0.1:${port}/call`, {
             method: 'POST',
             headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json', 'X-PAM-Email': email },
-            body: JSON.stringify({ tool, args })
+            body: JSON.stringify({ tool, args, model: 'nomic-ai/nomic-embed-text-v1.5', ...extra })
         });
         return { status: res.status, text: await res.text(), notice: res.headers.get('x-pam-notice') ?? '' };
     };
+    const encode = (v: number[]) => Buffer.from(new Float32Array(v).buffer).toString('base64');
+    const call = (token: string, tool: string, args: unknown, email = emailOf(token)) => post(token, tool, args, email, { embed_on_server: true });
     let child: ChildProcess;
     let alice: { token: string; jti: string };
     let bob: { token: string; jti: string };
@@ -120,6 +123,32 @@ live('pam-server over HTTP', () => {
         await call(admin.token, 'memory_admin', { project_name: PROJECT, op: 'delete_collection' });
         child?.kill();
     }, 60000);
+
+    it('asks the client to embed, writes nothing until it has the vectors, and checks them', async () => {
+        const args = { project_name: PROJECT, items: [{ memory_type: 'progress', content: 'client embedded entry' }] };
+        const asked = await post(alice.token, 'memory_create', args);
+        expect(asked.status).toBe(428);
+        const { embed } = JSON.parse(asked.text);
+        expect(embed).toContain('client embedded entry');
+        const listed = JSON.parse((await call(alice.token, 'memory_read', { project_name: PROJECT, queries: [{ memory_type: 'progress' }] })).text);
+        expect(listed.some((e: any) => e.content === 'client embedded entry')).toBe(false);
+        const script = `import(${JSON.stringify(pathToFileURL(path.resolve('dist', 'embeddings.js')).href)}).then(async m => console.log(JSON.stringify((await m.embedTexts(['client embedded entry']))[0])))`;
+        const printed = execFileSync('node', ['--input-type=module', '-e', script], { env, encoding: 'utf8' }).trim().split('\n').filter(Boolean).pop()!;
+        const vector = encode(JSON.parse(printed));
+        expect((await post(alice.token, 'memory_create', args, undefined, { vectors: { 'client embedded entry': vector }, model: 'other-model' })).status).toBe(400);
+        expect((await post(alice.token, 'memory_create', args, undefined, { vectors: { 'client embedded entry': encode([1, 2, 3]) } })).status).toBe(400);
+        expect((await post(alice.token, 'memory_create', args, undefined, { vectors: { 'client embedded entry': encode(new Array(768).fill(1)) } })).status).toBe(400);
+        const created = await call(alice.token, 'memory_create', args);
+        expect(created.status).toBe(200);
+        await call(alice.token, 'memory_delete', { project_name: PROJECT, ids: [JSON.parse(created.text)[0].id] });
+    }, 120000);
+
+    it('embeds on the server when the client asks', async () => {
+        const args = { project_name: PROJECT, items: [{ memory_type: 'progress', content: 'server embedded entry' }] };
+        const created = await post(alice.token, 'memory_create', args, undefined, { embed_on_server: true });
+        expect(created.status).toBe(200);
+        await call(alice.token, 'memory_delete', { project_name: PROJECT, ids: [JSON.parse(created.text)[0].id] });
+    }, 120000);
 
     it('refuses missing, forged and unknown tokens', async () => {
         expect((await call('', 'memory_read', { project_name: PROJECT, queries: [{}] })).status).toBe(401);
@@ -244,6 +273,45 @@ describe('client account email header', () => {
         } finally {
             rmSync(home, { recursive: true, force: true });
         }
+    }, 60000);
+});
+
+describe('client embedding round trip', () => {
+    const run = (extraEnv: Record<string, string>) => new Promise<any[]>((resolve, reject) => {
+        const bodies: any[] = [];
+        const server = createServer(async (req, res) => {
+            let raw = '';
+            for await (const chunk of req) raw += chunk;
+            bodies.push(JSON.parse(raw));
+            if (bodies.length === 1) {
+                res.writeHead(428);
+                return void res.end(JSON.stringify({ embed: ['round trip text'] }));
+            }
+            res.end('ok');
+            server.close();
+            resolve(bodies);
+        }).listen(0, '127.0.0.1', () => {
+            const { port } = server.address() as AddressInfo;
+            const env = { ...process.env, ...extraEnv, PAM_SERVER_URL: `http://127.0.0.1:${port}`, PAM_TOKEN: 't' };
+            spawn('node', [path.resolve('dist', 'cli.js'), 'context', 'p1'], { env, stdio: 'ignore' }).on('error', reject);
+        });
+    });
+
+    it('embeds the asked texts locally and sends them back as float32 vectors', async () => {
+        const [, second] = await run({ EMBEDDING_PROVIDER: 'onnx', VECTOR_DIM: '768' });
+        expect(Buffer.from(second.vectors['round trip text'], 'base64').length).toBe(768 * 4);
+        expect(second.embed_on_server).toBe(false);
+    }, 120000);
+
+    it('asks the server to embed from the first call when EMBED_ON is server', async () => {
+        const [first] = await run({ EMBED_ON: 'server' });
+        expect(first.embed_on_server).toBe(true);
+    }, 60000);
+
+    it('asks the server to embed when local embedding fails', async () => {
+        const [, second] = await run({ EMBEDDING_PROVIDER: 'none' });
+        expect(second.embed_on_server).toBe(true);
+        expect(second.vectors).toEqual({});
     }, 60000);
 });
 

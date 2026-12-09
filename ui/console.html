@@ -41,6 +41,72 @@
         </div>
         <p class="error" role="alert"></p>
         <button type="submit" class="primary" data-busy="Signing in">Sign in</button>
+        <p class="gate-links">
+          <button type="button" class="link" data-action="show-forgot">Forgot password?</button>
+          <button type="button" class="link" data-action="show-lost-totp">Lost your authenticator?</button>
+          <button type="button" class="link" data-action="show-ask">Ask the admin</button>
+        </p>
+      </form>
+
+      <form id="forgot" hidden novalidate>
+        <h2>Reset your password</h2>
+        <p class="lead">Prove it is you with a code from your authenticator app or one of your recovery codes. No authenticator? <button type="button" class="link" data-action="show-ask">Ask the admin</button> instead.</p>
+        <div class="field">
+          <label for="forgot-user">User name</label>
+          <input id="forgot-user" autocomplete="username" autocapitalize="none" spellcheck="false" required>
+        </div>
+        <div class="field">
+          <label for="forgot-code">6-digit code or recovery code</label>
+          <input id="forgot-code" autocomplete="one-time-code" autocapitalize="none" spellcheck="false" required>
+        </div>
+        <div class="field">
+          <label for="forgot-pass">New password</label>
+          <input id="forgot-pass" type="password" autocomplete="new-password" minlength="12" required aria-describedby="forgot-hint">
+          <span id="forgot-hint" class="hint">12 or more characters with an upper-case letter, a number and a symbol.</span>
+        </div>
+        <p class="error" role="alert"></p>
+        <button type="submit" class="primary" data-busy="Saving">Reset password</button>
+        <button type="button" class="link" data-action="restart">Back to sign in</button>
+      </form>
+
+      <form id="lost-totp" hidden novalidate>
+        <h2>Reset your authenticator</h2>
+        <p class="lead">Prove it is you with your password. Two-step sign-in is turned off and your recovery codes stop working. Admins must add an authenticator again at next sign-in.</p>
+        <div class="field">
+          <label for="lost-user">User name</label>
+          <input id="lost-user" autocomplete="username" autocapitalize="none" spellcheck="false" required>
+        </div>
+        <div class="field">
+          <label for="lost-pass">Password</label>
+          <input id="lost-pass" type="password" autocomplete="current-password" required>
+        </div>
+        <p class="error" role="alert"></p>
+        <button type="submit" class="primary" data-busy="Resetting">Reset authenticator</button>
+        <button type="button" class="link" data-action="restart">Back to sign in</button>
+      </form>
+
+      <form id="ask" hidden novalidate>
+        <h2>Ask the admin</h2>
+        <p class="lead">Your admin sees this in the PAM Console and gets back to you.</p>
+        <div class="field">
+          <label for="ask-user">User name</label>
+          <input id="ask-user" autocomplete="username" autocapitalize="none" spellcheck="false" required>
+        </div>
+        <div class="field">
+          <label for="ask-kind">What do you need?</label>
+          <select id="ask-kind">
+            <option value="password">I lost my password</option>
+            <option value="un-kick">Let me back in</option>
+          </select>
+        </div>
+        <div class="field">
+          <label for="ask-message">Message</label>
+          <textarea id="ask-message" rows="4" maxlength="1000"></textarea>
+        </div>
+        <p class="error" role="alert"></p>
+        <p class="muted" role="status" id="ask-sent"></p>
+        <button type="submit" class="primary" data-busy="Sending">Send request</button>
+        <button type="button" class="link" data-action="restart">Back to sign in</button>
       </form>
 
       <form id="code" hidden novalidate>
@@ -100,6 +166,7 @@
         </div>
         <p class="error" role="alert"></p>
         <button type="submit" class="primary" data-busy="Checking">Turn on two-step sign-in</button>
+        <button type="button" class="link" data-action="skip-enrol" hidden>Skip for now</button>
       </form>
 
       <form id="recovery" hidden novalidate>
@@ -125,10 +192,11 @@
     </div>
     <div class="nav-list">
     <a class="nav-item" href="#" data-page="overview" title="Overview"><svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="7" height="9" rx="1"/><rect x="14" y="3" width="7" height="5" rx="1"/><rect x="14" y="12" width="7" height="9" rx="1"/><rect x="3" y="16" width="7" height="5" rx="1"/></svg><span class="nav-label">Overview</span></a>
-    <a class="nav-item" href="#memory" data-page="memory" title="Memory graph"><svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><circle cx="6" cy="6" r="2.5"/><circle cx="18" cy="8" r="2.5"/><circle cx="9" cy="18" r="2.5"/><path d="M8.3 7.2l7.4.6M7 8.4l1.4 7.2M16.6 10.1l-5.9 6.2"/></svg><span class="nav-label">Memory graph</span></a>
+    <a class="nav-item admin-only" href="#memory" data-page="memory" title="Memory graph"><svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><circle cx="6" cy="6" r="2.5"/><circle cx="18" cy="8" r="2.5"/><circle cx="9" cy="18" r="2.5"/><path d="M8.3 7.2l7.4.6M7 8.4l1.4 7.2M16.6 10.1l-5.9 6.2"/></svg><span class="nav-label">Memory graph</span></a>
     <a class="nav-item" href="#code" data-page="code" title="Code graph"><svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M8 7l-5 5 5 5M16 7l5 5-5 5M13.5 4l-3 16"/></svg><span class="nav-label">Code graph</span></a>
-    <a class="nav-item" href="#users" data-page="users" title="Users"><svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><circle cx="9" cy="8" r="3.5"/><path d="M2.5 20c.6-3.6 3.2-6 6.5-6s5.9 2.4 6.5 6"/><path d="M16 4.5a3.5 3.5 0 0 1 0 7"/><path d="M18 14.3c2 .8 3.2 2.9 3.5 5.7"/></svg><span class="nav-label">Users</span></a>
-    <a class="nav-item" href="#audit" data-page="audit" title="Audit log"><svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M8 6h13M8 12h13M8 18h13"/><circle cx="3.5" cy="6" r=".5"/><circle cx="3.5" cy="12" r=".5"/><circle cx="3.5" cy="18" r=".5"/></svg><span class="nav-label">Audit log</span></a>
+    <a class="nav-item admin-only" href="#requests" data-page="requests" title="Notifications"><svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M6 8a6 6 0 0 1 12 0c0 7 3 9 3 9H3s3-2 3-9"/><path d="M10.3 21a1.9 1.9 0 0 0 3.4 0"/></svg><span class="nav-label">Notifications</span><span id="request-badge" class="badge" hidden></span></a>
+    <a class="nav-item admin-only" href="#users" data-page="users" title="Users"><svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><circle cx="9" cy="8" r="3.5"/><path d="M2.5 20c.6-3.6 3.2-6 6.5-6s5.9 2.4 6.5 6"/><path d="M16 4.5a3.5 3.5 0 0 1 0 7"/><path d="M18 14.3c2 .8 3.2 2.9 3.5 5.7"/></svg><span class="nav-label">Users</span></a>
+    <a class="nav-item admin-only" href="#audit" data-page="audit" title="Audit log"><svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M8 6h13M8 12h13M8 18h13"/><circle cx="3.5" cy="6" r=".5"/><circle cx="3.5" cy="12" r=".5"/><circle cx="3.5" cy="18" r=".5"/></svg><span class="nav-label">Audit log</span></a>
     <a class="nav-item" href="#settings" data-page="settings" title="Settings"><svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><circle cx="8" cy="15" r="4"/><path d="M10.8 12.2L20 3M17 6l3 3M14.5 8.5l2 2"/></svg><span class="nav-label">Settings</span></a>
     </div>
     <div class="sidebar-foot">
@@ -154,11 +222,17 @@
   </header>
   <main class="content">
   <section id="page-overview" class="page" aria-labelledby="page-title">
-    <p id="welcome" class="notice" hidden>Your account is ready. Next time you sign in, PAM asks for your password and a code from the app.</p>
+    <p id="welcome" class="notice" hidden>Your account is ready.</p>
+    <div id="ban-banner" class="notice" hidden>
+      <p id="ban-text"></p>
+      <div class="field"><label for="ban-message">Message to the admin</label><textarea id="ban-message" rows="3" maxlength="1000"></textarea></div>
+      <p id="ban-error" class="error" role="alert"></p>
+      <button type="button" class="primary" data-action="request-ban-lift">Ask to lift the ban</button>
+    </div>
     <section class="stats" aria-label="Summary">
       <div><span id="stat-projects" class="figure"></span><span class="muted">Projects you can reach</span></div>
       <div><span id="stat-role" class="figure"></span><span class="muted">Highest role</span></div>
-      <div><span class="figure status"><span class="node on"></span>On</span><span class="muted">Two-step sign-in</span></div>
+      <div><span class="figure status"><span id="stat-2fa-node" class="node on"></span><span id="stat-2fa">On</span></span><span class="muted">Two-step sign-in</span></div>
     </section>
     <h3>Projects</h3>
     <ul id="projects" class="card list"></ul>
@@ -205,6 +279,16 @@
       </table>
     </div>
   </section>
+  <section id="page-requests" class="page" aria-labelledby="page-title" hidden>
+    <p class="muted">Requests from users: lost passwords, ban lifts and asks to be let back in. Open ones first.</p>
+    <p id="requests-error" class="error" role="alert"></p>
+    <div class="card table-wrap">
+      <table class="table">
+        <thead><tr><th scope="col">When</th><th scope="col">User</th><th scope="col">Request</th><th scope="col">Message</th><th scope="col">Status</th><th scope="col"><span class="sr">Actions</span></th></tr></thead>
+        <tbody id="requests"></tbody>
+      </table>
+    </div>
+  </section>
   <section id="page-audit" class="page" aria-labelledby="page-title" hidden>
     <p class="muted">Every change made to users in this console, newest first. The last 200 are shown.</p>
     <p id="audit-error" class="error" role="alert"></p>
@@ -220,9 +304,12 @@
     <div class="card settings-card">
       <p class="muted">The PAM plugin on your machine uses this key to reach this server. Give it to setup with <code>--pam-token</code>. Rotating it stops the old key at once.</p>
       <p id="my-key-status"></p>
+      <div id="my-key-box" class="secret key-box" hidden><code aria-label="Access key, hidden">••••••••••••••••••••••••••••••••</code></div>
       <p id="settings-error" class="error" role="alert"></p>
+      <button type="button" class="ghost bordered" data-action="copy-my-key" hidden>Copy key</button>
       <button type="button" class="primary" data-action="rotate-my-key">Create key</button>
     </div>
+    <div class="admin-only">
     <h3>Linking and search</h3>
     <form id="tuning-form" class="card settings-card" novalidate>
       <p class="muted">Changes apply to the next call. Each change is written to the audit log.</p>
@@ -235,6 +322,7 @@
     <div class="card settings-card">
       <p class="muted">Set when the server image is built. Shown here to read only.</p>
       <dl id="fixed-settings" class="facts"></dl>
+    </div>
     </div>
   </section>
   </main>
@@ -253,6 +341,16 @@
         <input id="user-name" name="user-name" autocomplete="off" autocapitalize="none" spellcheck="false" maxlength="64" aria-describedby="user-name-hint">
         <span id="user-name-hint" class="hint">Letters, numbers, dot, dash and underscore. It can't be changed later.</span>
       </div>
+      <fieldset id="password-field" class="grants">
+        <legend>Console password</legend>
+        <label class="choice"><input type="radio" name="password-mode" value="generate" checked> Generate one for me</label>
+        <label class="choice"><input type="radio" name="password-mode" value="type"> Type one</label>
+        <div class="field" id="typed-field" hidden>
+          <label for="user-password">Temporary password</label>
+          <input id="user-password" type="text" autocomplete="off" spellcheck="false" minlength="12" aria-describedby="user-password-hint">
+          <span id="user-password-hint" class="hint">12 or more characters. They must replace it at first sign-in.</span>
+        </div>
+      </fieldset>
       <fieldset class="grants">
         <legend>Project access</legend>
         <div id="grant-rows" class="grant-rows"></div>
@@ -263,6 +361,12 @@
         <ul id="key-list" class="key-list"></ul>
         <div class="row-actions">
           <button type="button" class="ghost bordered" data-action="reissue">Issue a new key</button>
+        </div>
+        <h3>Console sign-in</h3>
+        <p id="signin-note-user" class="hint"></p>
+        <div class="row-actions">
+          <button type="button" class="ghost bordered" data-action="reset-password">Reset password</button>
+          <button type="button" class="ghost bordered" data-action="reset-ban" hidden>Lift ban</button>
         </div>
         <h3>Account email</h3>
         <p id="email-note" class="hint"></p>
@@ -291,8 +395,15 @@
     <header class="sheet-head"><h2 id="key-dialog-title">Access key for <span id="key-user"></span></h2></header>
     <div class="sheet-body">
       <p id="key-note" class="muted"></p>
-      <div class="secret key-box"><code id="key-value"></code></div>
-      <button type="button" class="ghost bordered" data-action="copy-key">Copy key</button>
+      <div id="key-block">
+        <div class="secret key-box"><code id="key-value"></code></div>
+        <button type="button" class="ghost bordered" data-action="copy-key">Copy key</button>
+      </div>
+      <div id="pass-block" hidden>
+        <p class="muted">Console password for first sign-in. Shown only once; they must replace it when they sign in.</p>
+        <div class="secret key-box"><code id="pass-value"></code></div>
+        <button type="button" class="ghost bordered" data-action="copy-pass">Copy password</button>
+      </div>
     </div>
     <footer class="sheet-foot"><button type="submit" class="primary">Done</button></footer>
   </form>

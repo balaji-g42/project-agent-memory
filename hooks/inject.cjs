@@ -531,17 +531,36 @@ function setupNote() {
   if (seed.clean(answers.STORE) === "local")
     return (
       `${head} The user chose the local store at install, and it is not set up yet. Before anything else, ask the user: ` +
-      `"PAM needs its local store (PostgreSQL and pREST in Docker). Set it up now?" ` +
-      `If yes, launch the pam:pam-local-setup agent with the task: run \`${setup} --target local --yes\`. Relay its report; on success tell the user to restart Claude Code. ` +
+      `"PAM needs its local PAM-server (PostgreSQL, pREST and PAM-server in Docker). Set it up now?" ` +
+      `If yes, launch the pam:pam-local-setup agent with the task: run \`${setup} --target local --yes\`. Relay its report. ` +
+      `When it reports that no access key was given, relay the Console steps it printed, and tell the user to run /plugin configure pam@balaji-g42, paste the key under Access key, then restart Claude Code. Never ask the user to paste the key into the chat. ` +
       `If the user declines, ask again on their next message, at most 3 times in this conversation. After the 3rd decline, tell the user PAM cannot work without a store, ` +
       `and ask approval to cancel the install by running \`claude plugin uninstall pam@balaji-g42\`. The user can also run \`${setup}\` in a terminal instead.`
     );
-  return `${head} The pREST URL or JWT key was left empty in the plugin install dialog. Tell the user to run /plugin configure pam@balaji-g42, pick cloud and fill in the pREST URL and JWT key, then restart Claude Code. Or run \`${setup}\` in a terminal.`;
+  return `${head} The PAM-server URL or access key was left empty in the plugin install dialog. Tell the user to get an access key from their PAM-server admin (the admin copies their own from <PAM-server URL>/ui/console, Settings > Create key > Copy key), run /plugin configure pam@balaji-g42, pick pam-server and fill in the PAM-server URL and Access key, then restart Claude Code. Or run \`${setup}\` in a terminal.`;
+}
+
+function migrationNote() {
+  let seed;
+  try {
+    seed = require(path.join(__dirname, "..", "bin", "seed-config.cjs"));
+  } catch {
+    return "";
+  }
+  if (!seed.needsMigration(seed.readConfig())) return "";
+  if (seed.migrateConfig(seed.answersFrom(process.env, "CLAUDE_PLUGIN_OPTION_")))
+    return `\n\nPAM MOVED TO PAM-SERVER: ${CONFIG_FILE} now points to PAM-server; the old pREST copy is config.json.bak. Tell the user to restart Claude Code once so the memory server reads it.`;
+  return (
+    `\n\nPAM UPDATE NEEDS ONE STEP: PAM now connects through PAM-server, and ${CONFIG_FILE} still points to pREST directly. Memory keeps working until that pREST address moves. ` +
+    `Tell the user: get your access key from your PAM-server admin (the admin copies their own from <PAM-server URL>/ui/console, Settings > Create key > Copy key), ` +
+    `run /plugin configure pam@balaji-g42, pick pam-server, fill in the PAM-server URL and Access key, then restart Claude Code. Never ask the user to paste the key into the chat.`
+  );
 }
 
 function onSessionStart(payload) {
   const note = setupNote();
   if (note) return note;
+  const migrated = migrationNote();
   const cwd = payload.cwd || process.cwd();
   const name = projectName(cwd);
   if (isVault()) {
@@ -564,7 +583,7 @@ function onSessionStart(payload) {
   } catch {
     context = "\n\nLOADED CONTEXT: unavailable - call memory_context for this project.";
   }
-  return MEMORY_RULES(name, memorySetup(), cliPath()) + context + updateNotice();
+  return MEMORY_RULES(name, memorySetup(), cliPath()) + context + migrated + updateNotice();
 }
 
 const LEFT_OFF_START = "<!-- PAM:left-off start -->";

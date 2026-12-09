@@ -17,8 +17,6 @@ export interface Config {
     OPENAI_BASE_URL: string;
     OPENAI_API_KEY: string;
     POOL_SIZE: number;
-    POSTGRES_URL: string;
-    POSTGRES_PASSWORD: string | null;
     PREST_URL: string | null;
     PREST_JWT_KEY: string | null;
     PREST_REGISTER_ADMIN: string;
@@ -26,7 +24,8 @@ export interface Config {
     PAM_SERVER_URL: string | null;
     PAM_TOKEN: string | null;
     PAM_EMAIL: string | null;
-    PAM_ADMIN_USER: string | null;
+    EMBED_ON: "local" | "server";
+    PAM_ADMIN_USER: string;
     PREST_DATABASE: string;
     CACHE_TTL_SECONDS: number;
     EMBEDDING_CACHE_SIZE: number;

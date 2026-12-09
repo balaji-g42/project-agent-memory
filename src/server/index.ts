@@ -3,19 +3,24 @@
 import "dotenv/config";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import { readFile } from "node:fs/promises";
+import { timingSafeEqual } from "node:crypto";
+import { createInterface } from "node:readline";
 import config from "../config.js";
 import { buildFlags } from "../buildFlags.js";
 import { readableContext, userContext } from "../identity.js";
 import { PERSONAL_PREFIX, denied, parseGrants, personalProject, requiredAccess, roleFor, signUserToken, verifyUserToken, type Grant } from "./auth.js";
-import { addUser, audit, bindEmail, ensureAuthSchema, ensureUser, getSetting, grantsFor, hasEmailColumn, kickUser, loadKarma, revokeToken, saveKarma, userGrants } from "./store.js";
+import { addRequest, addUser, audit, bindEmail, ensureAuthSchema, ensureUser, getSetting, grantsFor, hasEmailColumn, kickUser, loadKarma, revokeToken, saveKarma, userGrants } from "./store.js";
 import { tuning, TUNING_RANGE } from "../constants.js";
-import { AUTH_PATH, adminUser, changeTempPassword, startAdminAuth, type AdminAuth } from "./admin.js";
-import { consoleGet, consolePost } from "./console.js";
+import { AUTH_PATH, changeTempPassword, checkPassword, checkSecondFactor, clearTotp, consoleUser, createLogin, deleteLogin, generatePassword, setPassword, startAdminAuth, strongPassword, type AdminAuth } from "./admin.js";
+import { USER_PATHS, consoleGet, consolePost } from "./console.js";
 import {
     DISCONNECTED_MESSAGE, FALLBACK, PRIVATE_PROJECT_MESSAGE, PRIVATE_WARNING, SYNC_FLAG,
     banMessage, banned, onHiveRead, onPrivateWrite, onPublicWrite, onSerious, onSyncRejected, setBans, standing, type KarmaState
 } from "./karma.js";
 import { PrestVectorClient } from "../backends/prest.js";
+import { localEmbeddingProvider, useClientVectors } from "../embeddings.js";
+import { cacheKeys, cacheUtils, embeddingCache } from "../cache.js";
+import { vectorRequest } from "../vectorRequest.js";
 
 const EMAIL_MIGRATION = "stack/pgvector/migrations/2026-12-pam-users-email.sql";
 const EMAIL = /^[^\s@]{1,64}@[^\s@]{1,255}$/;
@@ -33,7 +38,7 @@ async function emailRefusal(user: string, header: string | string[] | undefined)
 }
 
 const MAX_BODY_BYTES = 32 * 1024 * 1024;
-const USAGE = "Usage: pam-server [serve [--skip-migrate]]\n       pam-server migrate\n       pam-server user add <name> --projects a:rw,b:r,*:r\n       pam-server token revoke <jti>";
+const USAGE = "Usage: pam-server [serve [--skip-migrate]]\n       pam-server migrate\n       pam-server user add <name> --projects a:rw,b:r,*:r\n       pam-server token revoke <jti>\n       pam-server reset-admin --password|--totp|--all";
 
 function serverKey(): string {
     const key = process.env.PAM_SERVER_KEY ?? "";
@@ -45,6 +50,54 @@ const SECRET_REJECTED = "Content looks like a secret; not stored.";
 const CHAIN_BREAK = "hash chain break on";
 
 const CONSOLE_API = "/ui/api/console/admin/";
+const PUBLIC_API = "/ui/api/console/public/";
+const RECOVER_TRIES = 5;
+const RECOVER_LOCK_MS = 15 * 60_000;
+const recoverFailures = new Map<string, { count: number; until: number }>();
+
+const isKicked = async (user: string) => (await loadKarma(user)).kicked;
+
+async function recoverAttempt(name: string, check: () => Promise<boolean>): Promise<{ status: number; reason: string } | null> {
+    const now = Date.now();
+    const state = recoverFailures.get(name);
+    if (state && state.until > now) return { status: 429, reason: "too many tries; wait 15 minutes" };
+    if (await check()) {
+        recoverFailures.delete(name);
+        return null;
+    }
+    const count = (state && state.until === 0 ? state.count : 0) + 1;
+    recoverFailures.set(name, { count, until: count >= RECOVER_TRIES ? now + RECOVER_LOCK_MS : 0 });
+    return { status: 401, reason: "user name or code is wrong" };
+}
+
+async function publicPost(admin: AdminAuth, path: string, body: any): Promise<{ status: number; data?: unknown; reason?: string }> {
+    const name = typeof body?.username === "string" ? body.username.trim().toLowerCase() : "";
+    if (!/^[a-z0-9._-]{1,64}$/.test(name)) return { status: 400, reason: "enter your user name" };
+    if (path === "recover/password") {
+        if (typeof body.code !== "string" || typeof body.newPassword !== "string") return { status: 400, reason: "code and newPassword are required" };
+        if (!strongPassword(body.newPassword)) return { status: 400, reason: "password needs 12 or more characters with an upper-case letter, a number and a special character" };
+        const refused = await recoverAttempt(name, () => checkSecondFactor(admin, name, body.code));
+        if (refused) return refused;
+        await setPassword(admin, name, body.newPassword, false);
+        await audit(name, "recover password", name);
+        return { status: 200, data: {} };
+    }
+    if (path === "recover/totp") {
+        if (typeof body.password !== "string") return { status: 400, reason: "password is required" };
+        const refused = await recoverAttempt(name, () => checkPassword(admin, name, body.password));
+        if (refused) return { ...refused, reason: refused.status === 401 ? "user name or password is wrong" : refused.reason };
+        await clearTotp(admin, name);
+        await audit(name, "reset TOTP", name);
+        return { status: 200, data: {} };
+    }
+    if (path === "request") {
+        if (body.kind !== "password" && body.kind !== "un-kick") return { status: 400, reason: "kind must be password or un-kick" };
+        const message = typeof body.message === "string" ? body.message.slice(0, 1000) : "";
+        await addRequest(name, body.kind, message);
+        return { status: 200, data: { sent: true } };
+    }
+    return { status: 404, reason: "unknown action" };
+}
 
 function sendJson(res: ServerResponse, status: number, body: unknown): void {
     res.writeHead(status, { "Content-Type": "application/json; charset=utf-8", "Cache-Control": "no-store" });
@@ -90,10 +143,12 @@ async function serve(skipMigrate = false, port = config.PORT) {
         return {} as Record<string, unknown>;
     });
     for (const key of Object.keys(TUNING_RANGE) as Array<keyof typeof tuning>) if (typeof saved[key] === "number") tuning[key] = saved[key] as number;
+    useClientVectors();
     const client = await connectTools();
+    const publicUrl = (process.env.PAM_PUBLIC_URL || `http://localhost:${port}`).replace(/\/+$/, "");
     let admin: AdminAuth | undefined;
     if (process.env.PAM_AUTH_DATABASE_URL) {
-        admin = await startAdminAuth(process.env.PAM_AUTH_DATABASE_URL, key, process.env.PAM_PUBLIC_URL || `http://localhost:${port}`, config.PAM_ADMIN_USER || "admin");
+        admin = await startAdminAuth(process.env.PAM_AUTH_DATABASE_URL, key, publicUrl, config.PAM_ADMIN_USER);
         await ensureUser(admin.admin, [{ project: "*", role: "admin" }]);
         await makePersonal(admin.admin);
     }
@@ -102,9 +157,16 @@ async function serve(skipMigrate = false, port = config.PORT) {
         try {
             if (admin && req.url?.startsWith(AUTH_PATH)) return void await admin.handler(req, res);
             if (admin && req.method === "GET" && req.url === "/ui/api/console/me") {
-                const who = await adminUser(admin, req);
-                res.writeHead(200, { "Content-Type": "application/json; charset=utf-8", "Cache-Control": "no-store" });
-                return res.end(JSON.stringify(who.user ? { user: who.user } : { reason: who.reason }));
+                const who = await consoleUser(admin, req, isKicked);
+                if (!who.user) return sendJson(res, 200, { reason: who.reason });
+                const karma = await loadKarma(who.user);
+                return sendJson(res, 200, { user: who.user, admin: who.admin, totp: who.totp, banned_until: banned(karma, Date.now()) ? karma.banUntil : null });
+            }
+            if (admin && req.method === "POST" && req.url?.startsWith(PUBLIC_API)) {
+                let body: any;
+                try { body = JSON.parse(await readBody(req)); } catch { return sendJson(res, 400, { reason: "bad request body" }); }
+                const out = await publicPost(admin, req.url.slice(PUBLIC_API.length), body);
+                return sendJson(res, out.status, out.reason ? { reason: out.reason } : out.data);
             }
             if (admin && req.method === "POST" && req.url === "/ui/api/console/password") {
                 let body: any;
@@ -113,19 +175,27 @@ async function serve(skipMigrate = false, port = config.PORT) {
                 return send(res, done.status, done.reason || "password changed");
             }
             if (admin && req.url?.startsWith(CONSOLE_API)) {
-                const who = await adminUser(admin, req);
+                const who = await consoleUser(admin, req, isKicked);
                 if (!who.user) return sendJson(res, who.status, { reason: who.reason });
                 const url = new URL(req.url, "http://console");
                 const path = url.pathname.slice(CONSOLE_API.length);
+                if (!who.admin && !USER_PATHS.has(path)) return sendJson(res, 403, { reason: "admin only" });
                 let out;
-                if (req.method === "GET") out = await consoleGet(path, url.searchParams);
+                if (req.method === "GET") out = await consoleGet(path, url.searchParams, who.user);
                 else if (req.method === "POST") {
                     let body: any;
                     try { body = JSON.parse(await readBody(req)); } catch { return sendJson(res, 400, { reason: "bad request body" }); }
-                    out = await consolePost(path, body, { key, actor: who.user, kickOff, makePersonal });
+                    const auth = admin;
+                    out = await consolePost(path, body, {
+                        key, actor: who.user, kickOff, makePersonal,
+                        createLogin: (user, password) => createLogin(auth, user, password),
+                        deleteLogin: user => deleteLogin(auth, user),
+                        setPassword: (user, password) => setPassword(auth, user, password, true)
+                    });
                 } else out = { status: 405, reason: "GET or POST only" };
                 return sendJson(res, out.status, out.reason ? { reason: out.reason } : out.data);
             }
+            if (req.method === "GET" && req.url === "/") { res.writeHead(302, { Location: `${publicUrl}/ui/console` }); return void res.end(); }
             if (req.method === "GET" && req.url === "/ui") { res.writeHead(301, { Location: "ui/" }); return void res.end(); }
             if (req.method === "GET" && req.url === "/ui/console.html") { res.writeHead(301, { Location: "console" }); return void res.end(); }
             if (req.method === "GET" && req.url && UI_FILES[req.url]) return await sendUiFile(res, UI_FILES[req.url]);
@@ -189,17 +259,37 @@ async function serve(skipMigrate = false, port = config.PORT) {
                 }
             }
 
+            const vectors = parseVectors(body.vectors);
+            if (typeof vectors === "string") return send(res, 400, vectors);
+            if (vectors.size && body.model !== config.EMBEDDING_MODEL) {
+                return send(res, 400, `PAM-server stores ${config.EMBEDDING_MODEL} vectors; set EMBEDDING_MODEL=${config.EMBEDDING_MODEL} on this machine`);
+            }
+            const onServer = body.embed_on_server === true || !claims.jti;
+            const fallback = onServer ? localEmbeddingProvider() : null;
+
             if ([access.caller, ...access.projects].includes(personal)) await ensurePersonal(personal);
             const readable = (project: string) => denied(grants, { level: "r", projects: [project], caller: project }) === null;
-            if (body.tool === "recall" || body.tool === "context") {
-                const { recall, context } = await import("../recall.js");
-                const out = await userContext.run(claims.sub, () => readableContext.run(readable, () =>
-                    body.tool === "recall" ? recall(body.args.project_name, String(body.args.prompt ?? ""), personal) : context(body.args.project_name)));
-                return send(res, 200, out);
+            const run = async (dry: boolean) => {
+                const req = { vectors, missing: new Set<string>(), dry, fallback };
+                const result: any = await vectorRequest.run(req, () => userContext.run(claims.sub, () => readableContext.run(readable, async () => {
+                    if (body.tool !== "recall" && body.tool !== "context") return client.callTool({ name: body.tool, arguments: body.args });
+                    const { recall, context } = await import("../recall.js");
+                    const text = body.tool === "recall" ? await recall(body.args.project_name, String(body.args.prompt ?? ""), personal) : await context(body.args.project_name);
+                    return { content: [{ text }] };
+                })));
+                return { missing: [...req.missing], result };
+            };
+            const needEmbeddings = (missing: string[]) => send(res, 428, JSON.stringify({ embed: missing }));
+            if (!fallback && access.level !== "r") {
+                const dry = await run(true);
+                if (dry.missing.length) return needEmbeddings(dry.missing);
             }
-            const result: any = await userContext.run(claims.sub, () =>
-                readableContext.run(readable, () => client.callTool({ name: body.tool, arguments: body.args })));
+            const { missing, result } = await run(false);
+            // shortcut: a write call whose texts change between the dry and the real run can be left half written; rare, revisit if clients report it
+            if (missing.length) return needEmbeddings(missing);
+            for (const [text, vector] of vectors) cacheUtils.setCached(embeddingCache, cacheKeys.embedding(text), vector);
             const out = (result.content ?? []).map((c: any) => c.text ?? "").join("\n");
+            if (body.tool === "recall" || body.tool === "context") return send(res, 200, out);
             const notices = await scoreCall(karma, body, out, Boolean(result.isError), now);
             await persist();
             send(res, result.isError ? 422 : 200, out, [...notices, ...meter()]);
@@ -215,11 +305,26 @@ async function serve(skipMigrate = false, port = config.PORT) {
     return http;
 }
 
+function parseVectors(raw: unknown): Map<string, number[]> | string {
+    const vectors = new Map<string, number[]>();
+    if (raw === undefined) return vectors;
+    if (!raw || typeof raw !== "object" || Array.isArray(raw)) return "vectors must map each text to a base64 float32 vector";
+    for (const [text, encoded] of Object.entries(raw)) {
+        const bytes = typeof encoded === "string" ? Buffer.from(encoded, "base64") : null;
+        if (!bytes || bytes.length !== config.VECTOR_DIM * 4) return `each vector must hold ${config.VECTOR_DIM} float32 values (VECTOR_DIM)`;
+        const vector = Array.from({ length: config.VECTOR_DIM }, (_, i) => bytes.readFloatLE(i * 4));
+        const norm = Math.sqrt(vector.reduce((sum, x) => sum + x * x, 0));
+        if (!vector.every(Number.isFinite) || !(norm > 0 && norm <= 1.01)) return "each vector must be finite with a length above 0 and at most 1";
+        vectors.set(text, vector);
+    }
+    return vectors;
+}
+
 async function authenticate(key: string, req: IncomingMessage, res: ServerResponse, admin?: AdminAuth) {
     const bearer = /^Bearer (\S+)$/.exec(req.headers.authorization ?? "")?.[1];
     let claims: { sub: string; jti: string };
     if (!bearer && admin && req.headers.cookie) {
-        const who = await adminUser(admin, req);
+        const who = await consoleUser(admin, req, isKicked);
         if (!who.user) return void send(res, who.status, who.reason);
         claims = { sub: who.user, jti: "" };
     } else if (!bearer) {
@@ -326,6 +431,49 @@ async function migrate() {
     await ensureAuthSchema();
 }
 
+async function ask(question: string): Promise<string> {
+    const rl = createInterface({ input: process.stdin, output: process.stdout, terminal: true });
+    process.stdout.write(question);
+    (rl as any)._writeToOutput = () => {};
+    const answer = await new Promise<string>(resolve => rl.question("", resolve));
+    rl.close();
+    process.stdout.write("\n");
+    return answer.trim();
+}
+
+async function resetAdmin(mode: "--password" | "--totp" | "--all") {
+    if (!process.env.PAM_AUTH_DATABASE_URL) throw new Error("PAM_AUTH_DATABASE_URL is not set: Console sign-in is off on this server");
+    const key = serverKey();
+    const auth = await startAdminAuth(process.env.PAM_AUTH_DATABASE_URL, key, process.env.PAM_PUBLIC_URL || `http://localhost:${config.PORT}`, config.PAM_ADMIN_USER);
+    await ensureAuthSchema();
+    const name = auth.admin;
+    process.stdout.write(`Resetting Console sign-in for admin "${name}". Typed answers are hidden.\n`);
+    if (mode === "--password") {
+        process.stdout.write("Step 1: prove it is you with a 6-digit code from your authenticator app, or one recovery code.\n");
+        if (!(await checkSecondFactor(auth, name, await ask("Code: ")))) throw new Error("Code is wrong. Nothing was changed.");
+    } else if (mode === "--totp") {
+        process.stdout.write("Step 1: prove it is you with your current Console password.\n");
+        if (!(await checkPassword(auth, name, await ask("Password: ")))) throw new Error("Password is wrong. Nothing was changed.");
+    } else {
+        process.stdout.write("Step 1: you lost both password and authenticator. Prove server access with PAM_SERVER_KEY (the pam_server_key secret).\n");
+        const typed = Buffer.from(await ask("Server key: "));
+        const real = Buffer.from(key);
+        if (typed.length !== real.length || !timingSafeEqual(typed, real)) throw new Error("Server key is wrong. Nothing was changed.");
+    }
+    if (mode !== "--password") {
+        await clearTotp(auth, name);
+        process.stdout.write("Step 2: TOTP and recovery codes cleared. You must enrol a new authenticator at next sign-in.\n");
+    }
+    if (mode !== "--totp") {
+        const temp = generatePassword();
+        await setPassword(auth, name, temp, true);
+        process.stdout.write(`Step ${mode === "--all" ? 3 : 2}: temporary password (one sign-in only, then you must set your own):\n\n    ${temp}\n\n`);
+    }
+    await audit(name, `reset admin ${mode.slice(2)}`, name, { via: "server script" });
+    process.stdout.write("Done. All your Console sessions were signed out.\n");
+    process.exit(0);
+}
+
 async function main() {
     const [command, sub, name, flag, spec] = process.argv.slice(2);
     if (!command || command === "serve") {
@@ -340,6 +488,8 @@ async function main() {
         await addUser(name, grants, jti);
         await makePersonal(name);
         process.stdout.write(`user: ${name}\njti: ${jti}\ntoken: ${token}\n`);
+    } else if (command === "reset-admin" && (sub === "--password" || sub === "--totp" || sub === "--all")) {
+        await resetAdmin(sub);
     } else if (command === "token" && sub === "revoke" && name) {
         await ensureAuthSchema();
         if (!(await revokeToken(name))) throw new Error(`No token ${name}`);

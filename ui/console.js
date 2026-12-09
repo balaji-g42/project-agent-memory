@@ -1,11 +1,14 @@
 import qrcode from "./vendor/qrcode.mjs";
 
 const $ = id => document.getElementById(id);
-const FORMS = ["signin", "code", "change", "enrol", "recovery"];
+const FORMS = ["signin", "code", "change", "enrol", "recovery", "forgot", "lost-totp", "ask"];
 const SETUP = ["change", "enrol", "home"];
 const AUTH = "../api/auth/";
+const PUBLIC = "api/console/public/";
 let password = "";
 let backupCodes = [];
+let offerTotp = false;
+let session = {};
 
 class ApiError extends Error {
     constructor(status, message) { super(message); this.status = status; }
@@ -41,7 +44,8 @@ function fail(form, message, field) {
     if (field) { field.setAttribute("aria-invalid", "true"); field.focus(); }
 }
 
-async function enrol() {
+async function enrol(optional = false) {
+    document.querySelector("[data-action=skip-enrol]").hidden = !optional;
     const { totpURI, backupCodes: codes } = await call(AUTH + "two-factor/enable", { password });
     backupCodes = codes || [];
     const qr = qrcode(0, "M");
@@ -84,14 +88,27 @@ async function loadHome(firstTime) {
         li.textContent = "You have no project access yet. Ask your PAM admin to add you to a project.";
         $("projects").append(li);
     }
+    document.body.classList.toggle("is-user", !session.admin);
+    $("stat-2fa").textContent = session.totp ? "On" : "Off";
+    $("stat-2fa-node").classList.toggle("on", Boolean(session.totp));
+    $("ban-banner").hidden = !session.banned_until;
+    if (session.banned_until) $("ban-text").textContent = `Hive reads are blocked until ${when(new Date(session.banned_until).toISOString())}. You can ask the admin to lift the ban.`;
     $("welcome").hidden = !firstTime;
     show("home");
     showPage();
+    if (session.admin) loadRequests().catch(() => {});
 }
 
 async function route(firstTime = false) {
     const me = await call("api/console/me");
-    if (me.user) return loadHome(firstTime);
+    if (me.user) {
+        session = me;
+        if (offerTotp && !me.totp && password) {
+            offerTotp = false;
+            return enrol(true);
+        }
+        return loadHome(firstTime);
+    }
     const needsPassword = me.reason === "set a new password first" || me.reason === "enrol TOTP first";
     if (needsPassword && !password) {
         $("signin-note").hidden = false;
@@ -99,9 +116,11 @@ async function route(firstTime = false) {
     }
     if (me.reason === "set a new password first") return show("change");
     if (me.reason === "enrol TOTP first") return enrol();
-    if (me.reason === "admin only") {
+    if (me.reason === "access removed") {
+        await call(AUTH + "sign-out", {}).catch(() => {});
+        password = "";
         show("signin");
-        return fail($("signin"), "This account has no console access yet. Ask your PAM admin to give you access.");
+        return fail($("signin"), "Your access was removed. Use Ask the admin to request to be let back in.");
     }
     show("signin");
 }
@@ -217,7 +236,40 @@ submit($("change"), async () => {
     next.value = "";
     confirm.value = "";
     checkMatch();
+    offerTotp = true;
     await route();
+});
+
+submit($("forgot"), async () => {
+    const user = $("forgot-user"), code = $("forgot-code"), pass = $("forgot-pass");
+    if (!user.value.trim()) return fail($("forgot"), "Enter your user name.", user);
+    if (!code.value.trim()) return fail($("forgot"), "Enter a code from your authenticator app or a recovery code.", code);
+    if (!Object.values(RULES).every(rule => rule(pass.value))) return fail($("forgot"), "The new password needs 12 or more characters with an upper-case letter, a number and a symbol.", pass);
+    await call(PUBLIC + "recover/password", { username: user.value.trim(), code: code.value.trim(), newPassword: pass.value });
+    code.value = "";
+    pass.value = "";
+    $("username").value = user.value.trim();
+    show("signin");
+    fail($("signin"), "Password changed. Sign in with your new password.");
+});
+
+submit($("lost-totp"), async () => {
+    const user = $("lost-user"), pass = $("lost-pass");
+    if (!user.value.trim()) return fail($("lost-totp"), "Enter your user name.", user);
+    if (!pass.value) return fail($("lost-totp"), "Enter your password.", pass);
+    await call(PUBLIC + "recover/totp", { username: user.value.trim(), password: pass.value });
+    pass.value = "";
+    $("username").value = user.value.trim();
+    show("signin");
+    fail($("signin"), "Two-step sign-in is off. Sign in with your password.");
+});
+
+submit($("ask"), async () => {
+    const user = $("ask-user");
+    if (!user.value.trim()) return fail($("ask"), "Enter your user name.", user);
+    await call(PUBLIC + "request", { username: user.value.trim(), kind: $("ask-kind").value, message: $("ask-message").value });
+    $("ask-message").value = "";
+    $("ask-sent").textContent = "Request sent. Your admin sees it in the PAM Console.";
 });
 
 submit($("enrol"), async () => {
@@ -274,6 +326,30 @@ document.addEventListener("click", async event => {
         Object.assign(document.createElement("a"), { href: url, download: "pam-recovery-codes.txt" }).click();
         URL.revokeObjectURL(url);
     }
+    if (action === "skip-enrol") {
+        password = "";
+        await route(true);
+    }
+    if (action === "show-forgot" || action === "show-lost-totp" || action === "show-ask") {
+        const form = action.slice(5);
+        const typed = $("username").value.trim() || $("forgot-user").value.trim() || $("lost-user").value.trim();
+        for (const id of ["forgot-user", "lost-user", "ask-user"]) if (!$(id).value) $(id).value = typed;
+        $("ask-sent").textContent = "";
+        fail($(form), "");
+        show(form);
+    }
+    if (action === "request-ban-lift") {
+        const button = event.target.closest("button");
+        $("ban-error").textContent = "";
+        try {
+            await call(ADMIN + "me/request", { message: $("ban-message").value });
+            $("ban-message").value = "";
+            button.textContent = "Request sent";
+            button.disabled = true;
+        } catch (error) {
+            $("ban-error").textContent = error.message;
+        }
+    }
     if (action === "theme") {
         const theme = document.documentElement.dataset.theme === "dark" ? "light" : "dark";
         setTheme(theme);
@@ -315,7 +391,9 @@ function setTheme(theme) {
 setTheme(localStorage.getItem("pam-theme") ?? (matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light"));
 
 const ADMIN = "api/console/admin/";
-const PAGES = { overview: "Overview", memory: "Memory graph", code: "Code graph", users: "Users", audit: "Audit log", settings: "Settings" };
+const PAGES = { overview: "Overview", memory: "Memory graph", code: "Code graph", requests: "Notifications", users: "Users", audit: "Audit log", settings: "Settings" };
+const ADMIN_PAGES = new Set(["memory", "requests", "users", "audit"]);
+const REQUEST_KINDS = { password: "Lost password", "ban-lift": "Lift ban", "un-kick": "Let back in" };
 const SECTION = { memory: "graph", code: "graph" };
 const STANDING = { good: "Good", limited: "Limited", "very limited": "Very limited", "at risk": "At risk", stranger: "New" };
 let users = [];
@@ -334,7 +412,8 @@ function when(iso) {
 }
 
 function showPage() {
-    const page = location.hash.slice(1) in PAGES ? location.hash.slice(1) : "overview";
+    const asked = location.hash.slice(1);
+    const page = asked in PAGES && (session.admin || !ADMIN_PAGES.has(asked)) ? asked : "overview";
     for (const id of new Set(Object.keys(PAGES).map(k => SECTION[k] ?? k))) $("page-" + id).hidden = id !== (SECTION[page] ?? page);
     for (const link of document.querySelectorAll(".nav-item[data-page]")) {
         if (link.dataset.page === page) link.setAttribute("aria-current", "page"); else link.removeAttribute("aria-current");
@@ -343,6 +422,7 @@ function showPage() {
     document.title = `${PAGES[page]} · PAM Console`;
     if (page === "users") loadUsers();
     if (page === "audit") loadAudit();
+    if (page === "requests") loadRequests().catch(error => { $("requests-error").textContent = `Couldn't load notifications: ${error.message}`; });
     if (page === "settings") loadSettings();
     if (SECTION[page] === "graph") openGraph(page);
 }
@@ -430,18 +510,47 @@ submit($("tuning-form"), async () => {
 
 async function loadSettings() {
     $("settings-error").textContent = "";
-    loadTuning().catch(error => { $("settings-error").textContent = `Couldn't load settings: ${error.message}`; });
-    await loadUsers();
-    const me = users.find(u => u.name === $("who").textContent);
-    if (!me) {
-        $("settings-error").textContent = "Couldn't find your account in the user list. Reload the page and try again.";
+    if (session.admin) loadTuning().catch(error => { $("settings-error").textContent = `Couldn't load settings: ${error.message}`; });
+    let tokens;
+    try { ({ tokens } = await call(ADMIN + "me")); } catch (error) {
+        $("settings-error").textContent = `Couldn't load your keys: ${error.message}`;
         return;
     }
-    const active = me.tokens.filter(t => !t.revoked_at);
+    const active = tokens.filter(t => !t.revoked_at);
     $("my-key-status").textContent = active.length
         ? `${active.length} active key${active.length > 1 ? "s" : ""}, created ${active.map(t => when(t.created_at)).join(", ")}`
         : "You have no access key yet. Create one to connect the PAM plugin.";
     document.querySelector("[data-action=rotate-my-key]").textContent = active.length ? "Rotate key" : "Create key";
+    $("my-key-box").hidden = !active.length;
+    document.querySelector("[data-action=copy-my-key]").hidden = !active.length;
+}
+
+const RESOLVE = {
+    password: ["Reset password", name => `${name} gets a new generated password and must replace it at first sign-in. You get the password to send them.`, name => call(ADMIN + "password/reset", { name, generate: true })],
+    "ban-lift": ["Lift ban", name => `${name} can read the hive again at once. Their karma history stays.`, name => call(ADMIN + "ban/reset", { name })],
+    "un-kick": ["Let back in", name => `${name}'s karma starts fresh. They have no project access or key until you give them one.`, name => call(ADMIN + "unkick", { name })]
+};
+
+async function loadRequests() {
+    $("requests-error").textContent = "";
+    const { rows } = await call(ADMIN + "requests");
+    const open = rows.filter(r => r.status === "open").length;
+    $("request-badge").hidden = !open;
+    $("request-badge").textContent = String(open);
+    $("requests").replaceChildren(...rows.map(r => {
+        const close = (status, out) => call(ADMIN + "requests/resolve", { id: r.id, status }).then(() => out);
+        const [label, text, run] = RESOLVE[r.kind];
+        return el("tr", {},
+            el("td", { className: "nowrap", textContent: when(r.at) }),
+            el("td", { textContent: r.user_name }),
+            el("td", { textContent: REQUEST_KINDS[r.kind] ?? r.kind }),
+            el("td", { className: "detail", textContent: r.message || "No message" }),
+            el("td", { textContent: r.status === "open" ? "Open" : `${r.status === "done" ? "Done" : "Dismissed"} by ${r.resolved_by}` }),
+            el("td", { className: "cell-action" }, r.status !== "open" ? null : el("span", { className: "row-actions" },
+                el("button", { type: "button", className: "ghost bordered", textContent: label, onclick: () => { editing = { name: r.user_name }; confirmAction(`${label} for ${r.user_name}?`, text(r.user_name), label, async () => close("done", await run(r.user_name))); } }),
+                el("button", { type: "button", className: "ghost bordered", textContent: "Dismiss", onclick: () => confirmAction(`Dismiss ${r.user_name}'s request?`, "Nothing changes for the user. The request is closed.", "Dismiss", () => close("dismissed")) }))));
+    }));
+    if (!rows.length) $("requests").append(el("tr", {}, el("td", { colSpan: 6, className: "muted empty", textContent: "No requests yet." })));
 }
 
 async function loadAudit() {
@@ -503,7 +612,11 @@ function openUser(user = null) {
     if (!names) document.body.append(names = el("datalist", { id: "project-names" }));
     names.replaceChildren(el("option", { value: "All projects" }), ...projects.map(p => el("option", { value: p })));
     $("manage").hidden = !user;
-    form.querySelector(".grants").disabled = Boolean(user?.kicked);
+    document.querySelector("input[name=password-mode][value=generate]").checked = true;
+    $("user-password").value = "";
+    $("typed-field").hidden = true;
+    $("password-field").querySelector("legend").textContent = user ? "New Console password" : "Console password";
+    form.querySelector("#grant-rows").closest("fieldset").disabled = Boolean(user?.kicked);
     if (user) {
         const keys = user.tokens;
         $("key-list").replaceChildren(...keys.map(t => el("li", {},
@@ -516,6 +629,8 @@ function openUser(user = null) {
         $("email-note").textContent = user.email
             ? `Keys work only from ${user.email}. Clear it if ${user.name} moved to another account; their next call binds the new one.`
             : `No email yet. The first call with ${user.name}'s key binds the account email it sends.`;
+        $("signin-note-user").textContent = `Reset gives ${user.name} the password chosen above; they must replace it at first sign-in and are signed out everywhere.`;
+        document.querySelector("[data-action=reset-ban]").hidden = !user.banned_until;
         document.querySelector("[data-action=clear-email]").hidden = !user.email;
         document.querySelector("[data-action=kick]").hidden = user.kicked;
         document.querySelector("[data-action=unkick]").hidden = !user.kicked;
@@ -526,13 +641,21 @@ function openUser(user = null) {
     (user ? $("grant-rows").querySelector("input") : $("user-name"))?.focus();
 }
 
-function showKey(name, token) {
-    $("key-user").textContent = name;
+function showKey(name, token, pass) {
+    $("key-dialog-title").replaceChildren(token ? "Access key for " : "New password for ", el("span", { id: "key-user", textContent: name }));
     $("key-note").textContent = name === $("who").textContent
-        ? "Paste this key into the PAM plugin setup on each of your machines. It is shown only once; if it is lost, rotate it again."
-        : `Send this key to ${name} over a private channel. It is shown only once; if it is lost, issue a new one.`;
-    $("key-value").textContent = token;
+        ? "Paste this key into the PAM plugin setup on each of your machines. You can copy it again any time from Settings."
+        : `Send this to ${name} over a private channel. It is shown only once.`;
+    $("key-block").hidden = !token;
+    $("key-value").textContent = token ?? "";
+    $("pass-block").hidden = !pass;
+    $("pass-value").textContent = pass ?? "";
     $("key-dialog").showModal();
+}
+
+function passwordChoice() {
+    if (document.querySelector("input[name=password-mode]:checked").value === "generate") return { generate: true };
+    return { password: $("user-password").value };
 }
 
 function confirmAction(title, text, label, run) {
@@ -550,9 +673,10 @@ function confirmAction(title, text, label, run) {
             const out = await run();
             dialog.close();
             $("user-dialog").close();
-            await loadUsers();
+            if (session.admin) await loadUsers();
             if (location.hash === "#settings") await loadSettings();
-            if (out?.token) showKey(out.name ?? editing.name, out.token);
+            if (location.hash === "#requests") await loadRequests();
+            if (out?.token || out?.password) showKey(out.name ?? editing.name, out.token, out.password);
         } catch (error) {
             fail(dialog.querySelector("form"), error.message);
         } finally {
@@ -564,6 +688,13 @@ function confirmAction(title, text, label, run) {
     dialog.showModal();
 }
 
+for (const radio of document.querySelectorAll("input[name=password-mode]")) {
+    radio.addEventListener("change", () => {
+        $("typed-field").hidden = radio.value !== "type" || !radio.checked;
+        if (!$("typed-field").hidden) $("user-password").focus();
+    });
+}
+
 submit($("user-form"), async () => {
     const form = $("user-form");
     const grants = readGrants();
@@ -571,10 +702,12 @@ submit($("user-form"), async () => {
         const name = $("user-name").value.trim();
         if (!/^[a-z0-9._-]{1,64}$/i.test(name)) return fail(form, "Use letters, numbers, dot, dash or underscore for the user name.", $("user-name"));
         if (!grants.length) return fail(form, "Give the user at least one project.", $("grant-rows").querySelector("input"));
-        const { token } = await call(ADMIN + "users", { name, grants });
+        const choice = passwordChoice();
+        if (choice.password !== undefined && choice.password.length < 12) return fail(form, "The temporary password needs 12 or more characters.", $("user-password"));
+        const { token, password: pass } = await call(ADMIN + "users", { name, grants, ...choice });
         $("user-dialog").close();
         await loadUsers();
-        return showKey(name, token);
+        return showKey(name, token, pass);
     }
     if (!grants.length) return fail(form, "Give the user at least one project, or kick them out instead.", $("grant-rows").querySelector("input"));
     await call(ADMIN + "roles", { name: editing.name, grants });
@@ -593,6 +726,24 @@ document.addEventListener("click", async event => {
         button.textContent = "Copied";
         setTimeout(() => { button.textContent = "Copy key"; }, 2000);
     }
+    if (action === "copy-pass") {
+        const button = event.target.closest("button");
+        await navigator.clipboard.writeText($("pass-value").textContent);
+        button.textContent = "Copied";
+        setTimeout(() => { button.textContent = "Copy password"; }, 2000);
+    }
+    if (action === "copy-my-key") {
+        const button = event.target.closest("button");
+        $("settings-error").textContent = "";
+        try {
+            const { token } = await call(ADMIN + "me/token/copy", {});
+            await navigator.clipboard.writeText(token);
+            button.textContent = "Copied";
+            setTimeout(() => { button.textContent = "Copy key"; }, 2000);
+        } catch (error) {
+            $("settings-error").textContent = error.message;
+        }
+    }
     if (action === "rotate-my-key") {
         const has = event.target.closest("button").textContent === "Rotate key";
         confirmAction(has ? "Rotate your access key?" : "Create your access key?", has ? "Your current key stops working at once. Every machine using it needs the new key." : "You get a key to paste into the PAM plugin setup.", has ? "Rotate key" : "Create key", () => call(ADMIN + "me/token", {}));
@@ -600,6 +751,12 @@ document.addEventListener("click", async event => {
     if (!editing) return;
     const name = editing.name;
     if (action === "reissue") confirmAction(`Issue a new key for ${name}?`, "Their current keys stop working at once. You get the new key to send them.", "Issue new key", () => call(ADMIN + "token/reissue", { name }));
+    if (action === "reset-password") {
+        const choice = passwordChoice();
+        if (choice.password !== undefined && choice.password.length < 12) return fail($("user-form"), "The new password needs 12 or more characters.", $("user-password"));
+        confirmAction(`Reset ${name}'s password?`, `${name} is signed out everywhere and must replace the new password at next sign-in.`, "Reset password", () => call(ADMIN + "password/reset", { name, ...choice }));
+    }
+    if (action === "reset-ban") confirmAction(`Lift ${name}'s ban?`, "They can read the hive again at once. Their karma history stays.", "Lift ban", () => call(ADMIN + "ban/reset", { name }));
     if (action === "clear-email") confirmAction(`Clear ${name}'s email?`, "Their keys stop being tied to an account. The next call with one of their keys binds the email it sends.", "Clear email", () => call(ADMIN + "email/clear", { name }));
     if (action === "kick") confirmAction(`Kick out ${name}?`, `Every key is revoked, all project access is removed and their public memory moves to you. You can let them back in later.`, "Kick out", () => call(ADMIN + "kick", { name }));
     if (action === "unkick") confirmAction(`Let ${name} back in?`, "Their karma starts fresh. They have no project access or key until you give them one.", "Let back in", () => call(ADMIN + "unkick", { name }));
@@ -946,7 +1103,7 @@ function editEntry(n) {
 }
 
 async function callTool(tool, args) {
-    const res = await fetch("/call", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ tool, args }) });
+    const res = await fetch("../call", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ tool, args }) });
     const text = await res.text();
     if (!res.ok || /^Error\b/.test(text)) throw new Error(text || res.statusText);
     try { return JSON.parse(text); } catch { return text; }
