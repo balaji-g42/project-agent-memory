@@ -34,7 +34,7 @@ export async function startAdminAuth(databaseUrl: string, serverKey: string, bas
         const temp = randomBytes(18).toString("base64url");
         const user = await ctx.internalAdapter.createUser({ email: `${name}@pam.local`, name, username: name, displayUsername: admin, emailVerified: true, mustChangePassword: true }, { method: "admin" });
         await ctx.internalAdapter.linkAccount({ userId: user.id, providerId: "credential", accountId: user.id, password: await ctx.password.hash(temp) });
-        console.error(`\n*************************************************************\nPAM admin "${name}" created. Temporary password (one sign-in only):\n\n    ${temp}\n\nSign in at ${baseURL}/ui/admin.html, then set a new password and TOTP.\n*************************************************************\n`);
+        console.error(`\n*************************************************************\nPAM admin "${name}" created. Temporary password (one sign-in only):\n\n    ${temp}\n\nSign in at ${baseURL}/ui/console, then set a new password and TOTP.\n*************************************************************\n`);
     }
     return { auth, admin: name, handler: toNodeHandler(auth) };
 }
@@ -53,10 +53,13 @@ export async function adminUser(a: AdminAuth, req: IncomingMessage): Promise<{ u
     return { user: user.username, status: 200, reason: "" };
 }
 
+export const strongPassword = (p: string) => p.length >= 12 && /[A-Z]/.test(p) && /[0-9]/.test(p) && /[^A-Za-z0-9]/.test(p);
+
 export async function changeTempPassword(a: AdminAuth, req: IncomingMessage, body: { currentPassword?: string; newPassword?: string }): Promise<{ status: number; reason: string }> {
     const user = await sessionUser(a, req);
     if (!user) return { status: 401, reason: "not signed in" };
     if (typeof body?.currentPassword !== "string" || typeof body?.newPassword !== "string") return { status: 400, reason: "currentPassword and newPassword are required" };
+    if (!strongPassword(body.newPassword)) return { status: 400, reason: "password needs 12 or more characters with an upper-case letter, a number and a special character" };
     try {
         await a.auth.api.changePassword({ headers: fromNodeHeaders(req.headers), body: { currentPassword: body.currentPassword, newPassword: body.newPassword } });
     } catch (error) {

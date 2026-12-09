@@ -5,10 +5,6 @@ export const ARCHIVE_PREFIX = "memory_archive_";
 export const SETTINGS_TYPE = "projectSettings";
 export const SCHEMA_VERSION = 2;
 
-export const MAX_HIVE_PROJECTS = 5;
-export const HIVE_DEFAULT_LIMIT = 3;
-export const HIVE_MAX_LIMIT = 10;
-export const DEFAULT_HEAT = 5;
 const SCORE_AT_HEAT_1 = 0.3;
 const SCORE_AT_HEAT_10 = 0.75;
 

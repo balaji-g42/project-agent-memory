@@ -37,6 +37,7 @@ import { indexCodeGraph, checkNodes, storeCodeGraph, queryCodeGraph, codeGraphSt
 import { CallToolRequestSchema } from "@modelcontextprotocol/sdk/types.js";
 import { forward, isRemote } from "./remote.js";
 import { initMemoryBank } from "./init.js";
+import { LINK_RELATIONS } from "./constants.js";
 import {
     historyOf,
     listArchive,
@@ -109,22 +110,28 @@ server.registerTool('memory_create', {
             content: z.string().describe("Content to store"),
             id: z.string().optional().describe("Optional explicit id; overwrites an existing entry"),
             metadata: z.record(z.string(), z.any()).optional().describe("Filterable fields, e.g. { status: \"in_progress\", priority: \"high\" }; expires_at (ISO timestamp) hides the entry from reads after that time"),
-            private: z.boolean().optional().describe("Hide from other projects")
+            private: z.boolean().optional().describe("Hide from other projects"),
+            links: z.array(z.object({
+                to_id: z.string().describe("Id of an existing entry in this project"),
+                relation: z.enum(LINK_RELATIONS).describe("This entry fixes, replaces, implements, explains or is related to the other one")
+            })).max(10).optional().describe("Link this entry to entries you recalled or read. Without links, the closest existing entries are linked as similar automatically")
         })).min(1).describe("One entry for a single write, many for a batch; content max 50000 characters")
     })
 }, async (params) => {
     const results = await settleAll(params.items, async item => ({
         item,
-        ...await createMemory(params.project_name, params.target_project, item.memory_type, item.content, item.id ?? null, item.metadata ?? {}, item.private)
+        ...await createMemory(params.project_name, params.target_project, item.memory_type, item.content, item.id ?? null, item.metadata ?? {}, item.private, item.links ?? [])
     }));
     return text(results.map(result => {
         if ("error" in result) return result;
-        const { item, ids, similar } = result;
+        const { item, ids, similar, related, linked } = result;
         return {
             id: ids[0],
             ...(similar ? { similar_to: similar.id, similarity: Number(similar.score.toFixed(3)), duplicate_note: "Near-duplicate of an existing entry; consider memory_update on it and memory_delete on this one." } : {}),
             type: item.memory_type,
             ...(ids.length > 1 ? { chunk_ids: ids } : {}),
+            ...(linked.length ? { linked } : {}),
+            ...(related.length ? { related, link_note: item.links?.length ? undefined : "Closest entries. If one is fixed, replaced, implemented or explained by this entry, link it with memory_graph op=link." } : {}),
             ...(params.target_project && params.target_project !== params.project_name ? { project: params.target_project } : {})
         };
     }));

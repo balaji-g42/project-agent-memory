@@ -75,24 +75,25 @@ live('admin sign-in with Better Auth', () => {
 
     it('prints a temp password, forces a new password, enrols TOTP, then needs password and code', async () => {
         expect(temp).toMatch(/^\S{20,}$/);
-        expect((await request('/ui/api/admin/me')).status).toBe(401);
+        expect(JSON.parse((await request('/ui/api/console/me')).text)).toEqual({ reason: 'not signed in' });
         expect((await request('/api/auth/sign-up/email', { email: 'x@y.z', password: 'p'.repeat(12), name: 'x' }, false)).status).toBe(400);
         expect((await request('/api/auth/sign-in/username', { username: ADMIN, password: 'wrong-password-1' }, false)).status).toBe(401);
 
         expect((await request('/api/auth/sign-in/username', { username: ADMIN, password: temp })).status).toBe(200);
-        expect(await request('/ui/api/admin/me')).toEqual({ status: 403, text: 'set a new password first' });
+        expect(JSON.parse((await request('/ui/api/console/me')).text)).toEqual({ reason: 'set a new password first' });
         expect((await request('/ui/api/me')).status).toBe(403);
 
-        const real = 'a-new-admin-password-1';
-        expect((await request('/ui/api/admin/password', { currentPassword: temp, newPassword: real })).status).toBe(200);
+        const real = 'A-new-admin-password-1';
+        expect((await request('/ui/api/console/password', { currentPassword: temp, newPassword: 'a-new-admin-password-1' })).status).toBe(400);
+        expect((await request('/ui/api/console/password', { currentPassword: temp, newPassword: real })).status).toBe(200);
         expect((await request('/api/auth/sign-in/username', { username: ADMIN, password: temp }, false)).status).toBe(401);
-        expect(await request('/ui/api/admin/me')).toEqual({ status: 403, text: 'enrol TOTP first' });
+        expect(JSON.parse((await request('/ui/api/console/me')).text)).toEqual({ reason: 'enrol TOTP first' });
 
         const enabled = await request('/api/auth/two-factor/enable', { password: real });
         expect(enabled.status).toBe(200);
         const secret = new URL(JSON.parse(enabled.text).totpURI).searchParams.get('secret')!;
         expect((await request('/api/auth/two-factor/verify-totp', { code: totp(secret) })).status).toBe(200);
-        const me = await request('/ui/api/admin/me');
+        const me = await request('/ui/api/console/me');
         expect(me.status).toBe(200);
         expect(JSON.parse(me.text).user).toBe(ADMIN);
 
@@ -105,9 +106,30 @@ live('admin sign-in with Better Auth', () => {
         const signin = await request('/api/auth/sign-in/username', { username: ADMIN, password: real });
         expect(signin.status).toBe(200);
         expect(JSON.parse(signin.text).twoFactorRedirect).toBe(true);
-        expect((await request('/ui/api/admin/me')).status).toBe(401);
+        expect(JSON.parse((await request('/ui/api/console/me')).text)).toEqual({ reason: 'not signed in' });
         expect((await request('/api/auth/two-factor/verify-totp', { code: totp(secret, Date.now() + 120000) })).status).toBe(401);
         expect((await request('/api/auth/two-factor/verify-totp', { code: totp(secret) })).status).toBe(200);
-        expect((await request('/ui/api/admin/me')).status).toBe(200);
+        expect(JSON.parse((await request('/ui/api/console/me')).text).user).toBe(ADMIN);
+    }, 60000);
+
+    it('lets the console admin clear a bound email so the next call binds a new one', async () => {
+        const name = `t-mail-${Date.now()}`;
+        const added = await request('/ui/api/console/admin/users', { name, grants: [{ project: 'pam-test-mail', role: 'r' }] });
+        expect(added.status).toBe(200);
+        const { token } = JSON.parse(added.text);
+        const call = async (email: string) => (await fetch(`${BASE}/call`, {
+            method: 'POST',
+            headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json', 'X-PAM-Email': email },
+            body: JSON.stringify({ tool: 'memory_admin', args: { project_name: 'pam-test-mail', op: 'list_projects' } })
+        })).status;
+        expect(await call('old@example.com')).toBe(200);
+        expect(await call('new@example.com')).toBe(401);
+        const listed = JSON.parse((await request('/ui/api/console/admin/users')).text).users.find((u: any) => u.name === name);
+        expect(listed.email).toBe('old@example.com');
+        expect((await request('/ui/api/console/admin/email/clear', { name })).status).toBe(200);
+        expect((await request('/ui/api/console/admin/email/clear', { name })).status).toBe(409);
+        expect(await call('new@example.com')).toBe(200);
+        expect(await call('old@example.com')).toBe(401);
+        await request('/ui/api/console/admin/delete', { name });
     }, 60000);
 });

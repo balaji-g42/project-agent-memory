@@ -5,6 +5,7 @@ import os from "node:os";
 import path from "node:path";
 import { createInterface, type Interface } from "node:readline/promises";
 import { fileURLToPath } from "node:url";
+import { claudeLoginEmail } from "./identity.js";
 
 type Env = Record<string, string>;
 type Opts = Record<string, string | boolean>;
@@ -27,10 +28,11 @@ const PLUGIN_ID = "pam@balaji-g42";
 const MARKETPLACE = "balaji-g42/project-agent-memory";
 const CHECK_PROJECT = "__pam_setup_check";
 const BOOL_FLAGS = ["yes", "replace-memory", "modify"];
-const VALUE_FLAGS = ["target", "prest-url", "prest-jwt-key", "prest-database", "prest-admin", "pam-server-url", "pam-token"];
+const VALUE_FLAGS = ["target", "prest-url", "prest-jwt-key", "prest-database", "prest-admin", "pam-server-url", "pam-token", "pam-email"];
 const MODIFY_KEYS: Env = {
     "pam-server-url": "PAM_SERVER_URL",
     "pam-token": "PAM_TOKEN",
+    "pam-email": "PAM_EMAIL",
     "prest-url": "PREST_URL",
     "prest-jwt-key": "PREST_JWT_KEY",
     "prest-database": "PREST_DATABASE",
@@ -272,13 +274,13 @@ async function chooseStore(docker: boolean): Promise<{ env: Env; local?: string 
     }
     if (target === "pam-server") {
         const token = opts["pam-token"];
-        return {
-            env: {
-                MEMORY_BACKEND: "postgres",
-                PAM_SERVER_URL: await flagOr("pam-server-url", "  PAM-server URL"),
-                PAM_TOKEN: typeof token === "string" ? token : await askSecret("  PAM-server token")
-            }
+        const env: Env = {
+            MEMORY_BACKEND: "postgres",
+            PAM_SERVER_URL: await flagOr("pam-server-url", "  PAM-server URL"),
+            PAM_TOKEN: typeof token === "string" ? token : await askSecret("  PAM-server token")
         };
+        if (typeof opts["pam-email"] === "string" || !claudeLoginEmail()) env.PAM_EMAIL = await flagOr("pam-email", "  Your email (no Claude login found)");
+        return { env };
     }
     const key = opts["prest-jwt-key"];
     return {

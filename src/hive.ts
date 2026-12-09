@@ -216,7 +216,7 @@ export async function listProjects(exclude: string): Promise<Array<Record<string
     return rows.filter((row): row is Record<string, any> => row !== null).sort((a, b) => a.project.localeCompare(b.project));
 }
 
-async function scrollAll(collection: string, filter: { must: Clause[] }, withPayload = true): Promise<Array<{ id: string | number; payload?: Record<string, any> }>> {
+export async function scrollAll(collection: string, filter: { must: Clause[] }, withPayload = true): Promise<Array<{ id: string | number; payload?: Record<string, any> }>> {
     const seen = new Map<string | number, { id: string | number; payload?: Record<string, any> }>();
     let offset: string | number | null | undefined;
     do {

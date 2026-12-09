@@ -1,6 +1,9 @@
 import { describe, it, expect, beforeAll, afterAll } from '@jest/globals';
 import { spawn, execFileSync, type ChildProcess } from 'child_process';
 import { homedir } from 'os';
+import { createServer } from 'http';
+import type { AddressInfo } from 'net';
+import { mkdirSync, rmSync, writeFileSync } from 'fs';
 import path from 'path';
 import { z } from 'zod';
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
@@ -82,10 +85,17 @@ live('pam-server over HTTP', () => {
         const out = execFileSync('node', [bin, 'user', 'add', user, '--projects', spec], { env, encoding: 'utf8' });
         return { token: /token: (\S+)/.exec(out)![1], jti: /jti: (\S+)/.exec(out)![1] };
     };
-    const call = async (token: string, tool: string, args: unknown) => {
+    const emailOf = (token: string) => {
+        try {
+            return `${JSON.parse(Buffer.from(token.split('.')[1], 'base64url').toString()).sub}@pam.test`;
+        } catch {
+            return '';
+        }
+    };
+    const call = async (token: string, tool: string, args: unknown, email = emailOf(token)) => {
         const res = await fetch(`http://127.0.0.1:${PORT}/call`, {
             method: 'POST',
-            headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
+            headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json', 'X-PAM-Email': email },
             body: JSON.stringify({ tool, args })
         });
         return { status: res.status, text: await res.text(), notice: res.headers.get('x-pam-notice') ?? '' };
@@ -134,7 +144,7 @@ live('pam-server over HTTP', () => {
     it('serves the UI page and shows the user only with a valid token', async () => {
         const page = await fetch(`http://127.0.0.1:${PORT}/ui`);
         expect(page.status).toBe(200);
-        expect(await page.text()).toContain('/ui/app.js');
+        expect(await page.text()).toContain('src="app.js"');
         const me = (token: string) => fetch(`http://127.0.0.1:${PORT}/ui/api/me`, { headers: token ? { Authorization: `Bearer ${token}` } : {} });
         expect((await me('')).status).toBe(401);
         expect((await me(alice.token.slice(0, -2) + 'xx')).status).toBe(401);
@@ -193,6 +203,48 @@ live('pam-server over HTTP', () => {
         expect(recalled.text).toMatch(/from personal-test-dave/);
         await call(admin.token, 'memory_admin', { project_name: personal, op: 'delete_collection' });
     }, 120000);
+
+    it('binds the account email on the first call and refuses any other', async () => {
+        const name = `test-frank-${Date.now()}`;
+        const frank = issue(name, `${PROJECT}:rw`);
+        const read = (email: string) => call(frank.token, 'memory_read', { project_name: PROJECT, queries: [{}] }, email);
+        const none = await read('');
+        expect(none.status).toBe(401);
+        expect(none.text).toMatch(/no account email sent/);
+        expect((await read(' Frank@Example.com ')).status).toBe(200);
+        expect((await read('frank@example.com')).status).toBe(200);
+        const other = await read('mallory@example.com');
+        expect(other.status).toBe(401);
+        expect(other.text).toMatch(/bound to a different account/);
+        expect((await read('frank@example.com')).status).toBe(200);
+        await call(admin.token, 'memory_admin', { project_name: `personal-${name}`, op: 'delete_collection' });
+    }, 120000);
+});
+
+describe('client account email header', () => {
+    const run = (home: string) => new Promise<string>((resolve, reject) => {
+        const server = createServer((req, res) => {
+            res.end('ok');
+            server.close();
+            resolve(String(req.headers['x-pam-email'] ?? ''));
+        }).listen(0, '127.0.0.1', () => {
+            const { port } = server.address() as AddressInfo;
+            const env = { ...process.env, HOME: home, USERPROFILE: home, PAM_SERVER_URL: `http://127.0.0.1:${port}`, PAM_TOKEN: 't', PAM_EMAIL: 'typed@example.com' };
+            spawn('node', [path.resolve('dist', 'cli.js'), 'context', 'p1'], { env, stdio: 'ignore' }).on('error', reject);
+        });
+    });
+
+    it('sends the Claude login email, else the typed PAM_EMAIL', async () => {
+        const home = path.resolve('tmp', `email-home-${Date.now()}`);
+        mkdirSync(home, { recursive: true });
+        try {
+            expect(await run(home)).toBe('typed@example.com');
+            writeFileSync(path.join(home, '.claude.json'), JSON.stringify({ oauthAccount: { emailAddress: 'login@example.com' } }));
+            expect(await run(home)).toBe('login@example.com');
+        } finally {
+            rmSync(home, { recursive: true, force: true });
+        }
+    }, 60000);
 });
 
 describe('pam-server serve --skip-migrate', () => {

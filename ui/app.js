@@ -17,7 +17,7 @@ function show(signedIn) {
 async function load() {
     if (!sessionStorage.getItem(KEY)) return show(false);
     try {
-        const me = await api("/ui/api/me");
+        const me = await api("api/me");
         $("who").textContent = me.user;
         $("projects").replaceChildren(...me.projects.map(g => {
             const li = document.createElement("li");

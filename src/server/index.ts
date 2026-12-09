@@ -7,13 +7,30 @@ import config from "../config.js";
 import { buildFlags } from "../buildFlags.js";
 import { readableContext, userContext } from "../identity.js";
 import { PERSONAL_PREFIX, denied, parseGrants, personalProject, requiredAccess, roleFor, signUserToken, verifyUserToken, type Grant } from "./auth.js";
-import { addUser, ensureAuthSchema, ensureUser, grantsFor, kickUser, loadKarma, revokeToken, saveKarma, userGrants } from "./store.js";
+import { addUser, audit, bindEmail, ensureAuthSchema, ensureUser, getSetting, grantsFor, hasEmailColumn, kickUser, loadKarma, revokeToken, saveKarma, userGrants } from "./store.js";
+import { tuning, TUNING_RANGE } from "../constants.js";
 import { AUTH_PATH, adminUser, changeTempPassword, startAdminAuth, type AdminAuth } from "./admin.js";
+import { consoleGet, consolePost } from "./console.js";
 import {
     DISCONNECTED_MESSAGE, FALLBACK, PRIVATE_PROJECT_MESSAGE, PRIVATE_WARNING, SYNC_FLAG,
     banMessage, banned, onHiveRead, onPrivateWrite, onPublicWrite, onSerious, onSyncRejected, setBans, standing, type KarmaState
 } from "./karma.js";
 import { PrestVectorClient } from "../backends/prest.js";
+
+const EMAIL_MIGRATION = "stack/pgvector/migrations/2026-12-pam-users-email.sql";
+const EMAIL = /^[^\s@]{1,64}@[^\s@]{1,255}$/;
+const NO_EMAIL = "no account email sent: update the PAM plugin and sign in to Claude, or set PAM_EMAIL";
+const WRONG_EMAIL = "this token is bound to a different account";
+
+async function emailRefusal(user: string, header: string | string[] | undefined): Promise<string | null> {
+    const sent = typeof header === "string" ? header.trim().toLowerCase() : "";
+    if (!EMAIL.test(sent)) return NO_EMAIL;
+    const { email, bound } = await bindEmail(user, sent);
+    if (bound) await audit(user, "email bound", user, { email: sent });
+    if (email === sent) return null;
+    await audit(user, "email mismatch", user, { sent });
+    return WRONG_EMAIL;
+}
 
 const MAX_BODY_BYTES = 32 * 1024 * 1024;
 const USAGE = "Usage: pam-server [serve [--skip-migrate]]\n       pam-server migrate\n       pam-server user add <name> --projects a:rw,b:r,*:r\n       pam-server token revoke <jti>";
@@ -26,6 +43,13 @@ function serverKey(): string {
 
 const SECRET_REJECTED = "Content looks like a secret; not stored.";
 const CHAIN_BREAK = "hash chain break on";
+
+const CONSOLE_API = "/ui/api/console/admin/";
+
+function sendJson(res: ServerResponse, status: number, body: unknown): void {
+    res.writeHead(status, { "Content-Type": "application/json; charset=utf-8", "Cache-Control": "no-store" });
+    res.end(JSON.stringify(body));
+}
 
 function send(res: ServerResponse, status: number, body: string, notices: string[] = []): void {
     res.writeHead(status, { "Content-Type": "text/plain; charset=utf-8", ...(notices.length ? { "X-PAM-Notice": JSON.stringify(notices) } : {}) });
@@ -61,28 +85,50 @@ async function serve(skipMigrate = false, port = config.PORT) {
     setBans(buildFlags.bans);
     if (!buildFlags.bans || !buildFlags.secretScan) console.error(`pam-server benchmark build: bans ${buildFlags.bans ? "on" : "off"}, secret scan ${buildFlags.secretScan ? "on" : "off"}`);
     if (!skipMigrate) await migrate();
+    if (!skipMigrate && !(await hasEmailColumn())) throw new Error(`pam_users has no email column: run ${EMAIL_MIGRATION} as the database superuser`);
+    const saved = await getSetting("tuning").catch(error => {
+        console.error(`pam-server could not load saved settings, using defaults: ${error instanceof Error ? error.message : error}`);
+        return {} as Record<string, unknown>;
+    });
+    for (const key of Object.keys(TUNING_RANGE) as Array<keyof typeof tuning>) if (typeof saved[key] === "number") tuning[key] = saved[key] as number;
     const client = await connectTools();
     let admin: AdminAuth | undefined;
     if (process.env.PAM_AUTH_DATABASE_URL) {
         admin = await startAdminAuth(process.env.PAM_AUTH_DATABASE_URL, key, process.env.PAM_PUBLIC_URL || `http://localhost:${port}`, config.PAM_ADMIN_USER || "admin");
         await ensureUser(admin.admin, [{ project: "*", role: "admin" }]);
+        await makePersonal(admin.admin);
     }
 
     const http = createServer(async (req, res) => {
         try {
             if (admin && req.url?.startsWith(AUTH_PATH)) return void await admin.handler(req, res);
-            if (admin && req.method === "GET" && req.url === "/ui/api/admin/me") {
+            if (admin && req.method === "GET" && req.url === "/ui/api/console/me") {
                 const who = await adminUser(admin, req);
-                if (!who.user) return send(res, who.status, who.reason);
                 res.writeHead(200, { "Content-Type": "application/json; charset=utf-8", "Cache-Control": "no-store" });
-                return res.end(JSON.stringify({ user: who.user }));
+                return res.end(JSON.stringify(who.user ? { user: who.user } : { reason: who.reason }));
             }
-            if (admin && req.method === "POST" && req.url === "/ui/api/admin/password") {
+            if (admin && req.method === "POST" && req.url === "/ui/api/console/password") {
                 let body: any;
                 try { body = JSON.parse(await readBody(req)); } catch { return send(res, 400, "bad request body"); }
                 const done = await changeTempPassword(admin, req, body);
                 return send(res, done.status, done.reason || "password changed");
             }
+            if (admin && req.url?.startsWith(CONSOLE_API)) {
+                const who = await adminUser(admin, req);
+                if (!who.user) return sendJson(res, who.status, { reason: who.reason });
+                const url = new URL(req.url, "http://console");
+                const path = url.pathname.slice(CONSOLE_API.length);
+                let out;
+                if (req.method === "GET") out = await consoleGet(path, url.searchParams);
+                else if (req.method === "POST") {
+                    let body: any;
+                    try { body = JSON.parse(await readBody(req)); } catch { return sendJson(res, 400, { reason: "bad request body" }); }
+                    out = await consolePost(path, body, { key, actor: who.user, kickOff, makePersonal });
+                } else out = { status: 405, reason: "GET or POST only" };
+                return sendJson(res, out.status, out.reason ? { reason: out.reason } : out.data);
+            }
+            if (req.method === "GET" && req.url === "/ui") { res.writeHead(301, { Location: "ui/" }); return void res.end(); }
+            if (req.method === "GET" && req.url === "/ui/console.html") { res.writeHead(301, { Location: "console" }); return void res.end(); }
             if (req.method === "GET" && req.url && UI_FILES[req.url]) return await sendUiFile(res, UI_FILES[req.url]);
             if (req.method === "GET" && req.url === "/ui/api/me") {
                 const who = await authenticate(key, req, res, admin);
@@ -94,6 +140,10 @@ async function serve(skipMigrate = false, port = config.PORT) {
             const who = await authenticate(key, req, res, admin);
             if (!who) return;
             const { claims, karma, grants, personal } = who;
+            if (claims.jti) {
+                const refused = await emailRefusal(claims.sub, req.headers["x-pam-email"]);
+                if (refused) return send(res, 401, refused);
+            }
             const now = Date.now();
             const meter = () => [`PAM standing: ${standing(karma, now)}`];
             const persist = async () => {
@@ -193,12 +243,18 @@ async function authenticate(key: string, req: IncomingMessage, res: ServerRespon
 
 const UI_DIR = new URL("../../ui/", import.meta.url);
 const UI_FILES: Record<string, [string, string]> = {
-    "/ui": ["index.html", "text/html; charset=utf-8"],
     "/ui/": ["index.html", "text/html; charset=utf-8"],
     "/ui/app.js": ["app.js", "text/javascript; charset=utf-8"],
     "/ui/app.css": ["app.css", "text/css; charset=utf-8"],
-    "/ui/admin.html": ["admin.html", "text/html; charset=utf-8"],
-    "/ui/admin.js": ["admin.js", "text/javascript; charset=utf-8"]
+    "/ui/console": ["console.html", "text/html; charset=utf-8"],
+    "/ui/console.js": ["console.js", "text/javascript; charset=utf-8"],
+    "/ui/console.css": ["console.css", "text/css; charset=utf-8"],
+    "/ui/logo.png": ["logo.png", "image/png"],
+    "/ui/fonts/plex-sans-400.woff2": ["fonts/plex-sans-400.woff2", "font/woff2"],
+    "/ui/fonts/plex-sans-500.woff2": ["fonts/plex-sans-500.woff2", "font/woff2"],
+    "/ui/fonts/plex-mono-400.woff2": ["fonts/plex-mono-400.woff2", "font/woff2"],
+    "/ui/vendor/qrcode.mjs": ["vendor/qrcode.mjs", "text/javascript; charset=utf-8"],
+    "/ui/vendor/3d-force-graph.min.js": ["vendor/3d-force-graph.min.js", "text/javascript; charset=utf-8"]
 };
 
 async function sendUiFile(res: ServerResponse, [name, type]: [string, string]): Promise<void> {
@@ -222,6 +278,11 @@ async function ensurePersonal(project: string): Promise<void> {
     }
     await setProjectVisibility(project, "private");
     personalReady.add(project);
+}
+
+async function makePersonal(user: string): Promise<void> {
+    const project = personalProject(user);
+    await ensurePersonal(project).catch(error => console.error(`pam-server could not create ${project} now, it is made on first use: ${(error as Error).message}`));
 }
 
 async function kickOff(user: string): Promise<void> {
@@ -278,6 +339,7 @@ async function main() {
         const { token, jti } = signUserToken(serverKey(), name);
         await ensureAuthSchema();
         await addUser(name, grants, jti);
+        await makePersonal(name);
         process.stdout.write(`user: ${name}\njti: ${jti}\ntoken: ${token}\n`);
     } else if (command === "token" && sub === "revoke" && name) {
         await ensureAuthSchema();

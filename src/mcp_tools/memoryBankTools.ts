@@ -9,13 +9,9 @@ import type {
 } from "../types.js";
 
 import { getEmbeddingProvider } from "../embeddings.js";
-import { MAX_TEXT_LENGTH_FOR_EMBEDDING, MAX_ENTRY_LENGTH, DUPLICATE_SCORE } from "../constants.js";
+import { MAX_TEXT_LENGTH_FOR_EMBEDDING, MAX_ENTRY_LENGTH, tuning } from "../constants.js";
 import config from "../config.js";
 import {
-    DEFAULT_HEAT,
-    HIVE_DEFAULT_LIMIT,
-    HIVE_MAX_LIMIT,
-    MAX_HIVE_PROJECTS,
     SESSION_ID,
     SETTINGS_TYPE,
     archiveName,
@@ -32,6 +28,7 @@ import {
     isVisibleToForeign,
     assertNoSecret,
     projectVisibility,
+    scrollAll,
     snapshotOf,
     versionOf,
     visibilityFromFlag,
@@ -388,11 +385,11 @@ interface HiveQuery {
 
 async function searchHive(caller: string, targets: string[], q: HiveQuery): Promise<QueryResult[]> {
     const projects = [...new Set(targets)];
-    if (projects.length > MAX_HIVE_PROJECTS) {
-        throw new Error(`At most ${MAX_HIVE_PROJECTS} projects per call; pick the most relevant from memory_admin op=list_projects.`);
+    if (projects.length > tuning.maxHiveProjects) {
+        throw new Error(`At most ${tuning.maxHiveProjects} projects per call; pick the most relevant from memory_admin op=list_projects.`);
     }
-    const limit = Math.min(q.limit ?? HIVE_DEFAULT_LIMIT, HIVE_MAX_LIMIT);
-    const minScore = (config.DISTANCE_METRIC || "Cosine") === "Cosine" ? minScoreForHeat(q.heat ?? DEFAULT_HEAT) : -Infinity;
+    const limit = Math.min(q.limit ?? tuning.hiveDefaultLimit, tuning.hiveMaxLimit);
+    const minScore = (config.DISTANCE_METRIC || "Cosine") === "Cosine" ? minScoreForHeat(q.heat ?? tuning.defaultHeat) : -Infinity;
     const vector = q.query_text ? (await getCachedEmbeddings([q.query_text]))[0] : null;
 
     const perProject = await Promise.all(projects.map(async (project): Promise<QueryResult[]> => {
@@ -430,6 +427,8 @@ async function searchHive(caller: string, targets: string[], q: HiveQuery): Prom
     ).slice(0, limit);
 }
 
+interface NearEntry { id: string; type: string; score: number; preview: string }
+
 async function createMemory(
     caller: string,
     target: string | undefined,
@@ -437,13 +436,15 @@ async function createMemory(
     content: string,
     id: string | null,
     metadata: Record<string, any>,
-    isPrivate?: boolean
-): Promise<{ ids: string[]; similar?: { id: string | number; score: number } }> {
+    isPrivate?: boolean,
+    links: { to_id: string; relation: string }[] = []
+): Promise<{ ids: string[]; similar?: { id: string | number; score: number }; related: NearEntry[]; linked: { to: string; relation: string }[] }> {
     checkWrite(content, metadata);
     await assertNoSecret(content, metadata);
     const project = target ?? caller;
     const visibility = visibilityFromFlag(isPrivate);
     if (project !== caller) {
+        if (links.length) throw new Error("links can only be set when writing to your own project");
         if (!(await bankExists(project))) throw new Error(`Project ${project} not found or not shared`);
         const effective = visibility ?? await projectVisibility(project);
         if (effective !== "public") throw new Error(`Project ${project} not found or not shared`);
@@ -452,10 +453,31 @@ async function createMemory(
             if (existing) throw new Error(`${id} already exists in ${project}; use memory_update with expected_version`);
         }
     }
-    const checkDuplicate = project === caller && !id && content.length <= MAX_TEXT_LENGTH_FOR_EMBEDDING && (config.DISTANCE_METRIC || "Cosine") === "Cosine";
-    const [match] = checkDuplicate ? await queryMemory(project, content, memoryType, 1) : [];
+    if (links.length) {
+        const found = await client.retrieve(await initMemoryBank(project), { ids: links.map(l => toPointId(l.to_id)), with_payload: false });
+        const have = new Set(found.map(p => String(p.id)));
+        const missing = links.filter(l => !have.has(toPointId(l.to_id)));
+        if (missing.length) throw new Error(`links point to entries that do not exist: ${missing.map(l => l.to_id).join(", ")}`);
+    }
+    const canCompare = project === caller && content.length <= MAX_TEXT_LENGTH_FOR_EMBEDDING && (config.DISTANCE_METRIC || "Cosine") === "Cosine";
+    const near: NearEntry[] = canCompare ? (await client.query(bankName(project), {
+        with_payload: true,
+        query: (await getCachedEmbeddings([content]))[0],
+        limit: Math.max(3, tuning.autoLinkCount),
+        filter: {
+            must: [{ key: "project", match: { value: project } }],
+            must_not: [{ key: "type", match: { value: SETTINGS_TYPE } }, { key: "type", match: { value: "knowledgeLink" } }, { key: "type", match: { value: "contextHistory" } }]
+        }
+    })).points.filter((hit: any) => Number.isFinite(hit.score)).map((hit: any) => ({ id: String(hit.id), type: String(hit.payload?.type), score: Number(hit.score.toFixed(3)), preview: String(hit.payload?.content ?? "").slice(0, 100) })) : [];
+    const match = id ? undefined : near.find(n => n.type === memoryType && n.score >= tuning.duplicateScore);
     const ids = await logMemoryChunked(project, memoryType, content, id, metadata, { writtenBy: caller, visibility });
-    return match && match.score >= DUPLICATE_SCORE ? { ids, similar: { id: match.id, score: match.score } } : { ids };
+    const edges = links.length
+        ? links.map(l => ({ from_id: ids[0], to_id: l.to_id, relation: l.relation }))
+        : near.filter(n => n.score >= tuning.autoLinkScore && n.id !== ids[0]).slice(0, tuning.autoLinkCount).map(n => ({ from_id: ids[0], to_id: n.id, relation: "similar" }));
+    if (edges.length) await createKnowledgeLink(project, edges);
+    const linked = edges.map(e => ({ to: e.to_id, relation: e.relation }));
+    const related = near.filter(n => n.id !== ids[0]);
+    return match ? { ids, similar: { id: match.id, score: match.score }, related, linked } : { ids, related, linked };
 }
 
 async function updateMemory(projectName: string, memoryId: string, content?: string, metadata?: Record<string, any>, options: UpdateOptions = {}): Promise<{ version: number; private?: boolean }> {
@@ -547,6 +569,13 @@ function assertCanDelete(records: Array<{ id: string | number; payload?: Record<
     }
 }
 
+async function dropLinksTo(collection: string, ids: Array<string | number>): Promise<void> {
+    const link = { key: "type", match: { value: "knowledgeLink" } };
+    const match = { any: ids.map(String) };
+    const found = (await Promise.all(["metadata.sourceId", "metadata.targetId"].map(key => scrollAll(collection, { must: [link, { key, match }] }, false)))).flat();
+    if (found.length > 0) await client.delete(collection, { wait: true, points: [...new Set(found.map(point => point.id))] });
+}
+
 async function deleteMemory(projectName: string, memoryIds: string[], caller: string = projectName): Promise<number> {
     if (caller !== projectName) {
         if (!(await bankExists(projectName))) return 0;
@@ -559,6 +588,7 @@ async function deleteMemory(projectName: string, memoryIds: string[], caller: st
         }
         if (visible.length > 0) {
             await client.delete(bankName(projectName), { wait: true, points: visible.map(record => record.id) });
+            await dropLinksTo(bankName(projectName), visible.map(record => record.id));
             cacheUtils.invalidateProjectCache(projectName);
         }
         return visible.length;
@@ -573,6 +603,7 @@ async function deleteMemory(projectName: string, memoryIds: string[], caller: st
     assertCanDelete(existing);
 
     await client.delete(collectionName, { wait: true, points: existing.map((point: { id: string | number }) => point.id) });
+    await dropLinksTo(collectionName, existing.map((point: { id: string | number }) => point.id));
     cacheUtils.invalidateProjectCache(projectName);
     return existing.length;
 }

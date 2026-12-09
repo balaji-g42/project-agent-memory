@@ -17,7 +17,7 @@ export type KarmaState = {
 
 const HOUR = 3_600_000;
 const DAY = 24 * HOUR;
-const EXPIRY: Record<Severity, number> = { minor: 90 * DAY, serious: 365 * DAY };
+export const EXPIRY: Record<Severity, number> = { minor: 90 * DAY, serious: 365 * DAY };
 export const BASE_BAN_MS = 5 * HOUR;
 export const PRIVATE_LIMIT = 3;
 export const FORCED_SYNC_LIMIT = 3;

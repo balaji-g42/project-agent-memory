@@ -5,7 +5,7 @@ import { readFileSync } from "node:fs";
 import { homedir, userInfo } from "node:os";
 import { join } from "node:path";
 
-function claudeLoginEmail(): string | undefined {
+export function claudeLoginEmail(): string | undefined {
     try {
         const config = JSON.parse(readFileSync(join(homedir(), ".claude.json"), "utf8"));
         const email = config?.oauthAccount?.emailAddress;

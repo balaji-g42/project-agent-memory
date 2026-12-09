@@ -1,4 +1,5 @@
 import config from "./config.js";
+import { claudeLoginEmail } from "./identity.js";
 
 export function isRemote(): boolean {
     return Boolean(config.PAM_SERVER_URL);
@@ -15,7 +16,7 @@ export async function forward(tool: string, args: Record<string, unknown>): Prom
     }
     const res = await fetch(`${config.PAM_SERVER_URL!.replace(/\/$/, "")}/call`, {
         method: "POST",
-        headers: { Authorization: `Bearer ${config.PAM_TOKEN}`, "Content-Type": "application/json" },
+        headers: { Authorization: `Bearer ${config.PAM_TOKEN}`, "Content-Type": "application/json", "X-PAM-Email": claudeLoginEmail() ?? config.PAM_EMAIL ?? "" },
         body: JSON.stringify({ tool, args: body })
     });
     const text = await res.text();

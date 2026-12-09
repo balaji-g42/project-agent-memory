@@ -28,6 +28,7 @@ export interface Config {
     PREST_APP_USER: string;
     PAM_SERVER_URL: string | null;
     PAM_TOKEN: string | null;
+    PAM_EMAIL: string | null;
     PAM_ADMIN_USER: string | null;
     PREST_DATABASE: string;
     CACHE_TTL_SECONDS: number;
