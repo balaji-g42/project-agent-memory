@@ -62,6 +62,21 @@ describe('Write limits', () => {
         }
     }, 120000);
 
+    it('applies since and expiry before the top-k', async () => {
+        const read = async (q: Record<string, any>) => parse(await client.callTool({ name: 'memory_read', arguments: { project_name: PROJECT, queries: [{ memory_type: 'contextHistory', limit: 1, ...q }] } }));
+        await create({ memory_type: 'contextHistory', content: 'harbour crane maintenance schedule for the north dock' });
+        await new Promise(r => setTimeout(r, 20));
+        const cutoff = new Date().toISOString();
+        const [fresh] = parse(await create({ memory_type: 'contextHistory', content: 'quarterly tax filing reminder' }));
+        const recent = await read({ query_text: 'harbour crane maintenance schedule', since: cutoff });
+        expect(recent.map((r: any) => r.id)).toEqual([fresh.id]);
+
+        await create({ memory_type: 'contextHistory', content: 'lighthouse lamp replacement log', metadata: { expires_at: '2020-01-01T00:00:00.000Z' } });
+        const live = await read({ query_text: 'lighthouse lamp replacement log' });
+        expect(live).toHaveLength(1);
+        expect(live[0].content).not.toBe('lighthouse lamp replacement log');
+    }, 120000);
+
     it('flags a near-duplicate on create', async () => {
         const content = 'Use pgvector through pREST for every team deployment';
         const [first] = parse(await create({ memory_type: 'decisionLog', content }));

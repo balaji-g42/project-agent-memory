@@ -38,7 +38,7 @@ export interface CacheItem<T> {
     expiry: number;
 }
 
-type FilterClause = { key: string; match: { value?: any; any?: any[]; text?: string } };
+type FilterClause = { key: string; match?: { value?: any; any?: any[]; text?: string }; range?: { gte?: string; lte?: string } };
 
 export type VectorFilter = { must?: FilterClause[]; must_not?: FilterClause[] } | null | undefined;
 

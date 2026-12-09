@@ -46,9 +46,12 @@ function authorClauses(author?: string): any[] {
     return author ? [{ key: "written_by_user", match: { value: author } }] : [];
 }
 
-function sinceOnly<T extends { timestamp: string; metadata?: Record<string, any> }>(rows: T[], since?: string): T[] {
-    const now = new Date().toISOString();
-    return rows.filter(row => (!since || String(row.timestamp) >= since) && !(row.metadata?.expires_at && String(row.metadata.expires_at) <= now));
+function sinceClauses(since?: string): any[] {
+    return since ? [{ key: "timestamp", range: { gte: since } }] : [];
+}
+
+function expiredClause(): any {
+    return { key: "metadata.expires_at", range: { lte: new Date().toISOString() } };
 }
 
 function checkWrite(content: string | undefined, metadata: Record<string, any> | undefined): void {
@@ -303,16 +306,16 @@ async function queryMemory(projectName: string, queryText: string, memoryType: s
     // Build filter
     const mustFilter: any[] = [{ key: "project", match: { value: projectName } }];
     if (memoryType) mustFilter.push({ key: "type", match: { value: memoryType } });
-    mustFilter.push(...metadataFilterClauses(metadataFilter), ...authorClauses(filters.author));
+    mustFilter.push(...metadataFilterClauses(metadataFilter), ...authorClauses(filters.author), ...sinceClauses(filters.since));
 
     const { points: results } = await client.query(collectionName, {
         with_payload: true,
         query: vector,
         limit: topK,
-        filter: { must: mustFilter, must_not: [{ key: "type", match: { value: SETTINGS_TYPE } }] }
+        filter: { must: mustFilter, must_not: [{ key: "type", match: { value: SETTINGS_TYPE } }, expiredClause()] }
     });
 
-    const formattedResults: QueryResult[] = sinceOnly(results.map((hit: any) => toQueryResult(hit)), filters.since);
+    const formattedResults: QueryResult[] = results.map((hit: any) => toQueryResult(hit));
 
     // Cache the results
     cacheUtils.setCached(queryCache, cacheKey, formattedResults);
@@ -350,13 +353,13 @@ async function listMemory(projectName: string, memoryType: string | null = null,
 
     const mustFilter: any[] = [{ key: "project", match: { value: projectName } }];
     if (memoryType) mustFilter.push({ key: "type", match: { value: memoryType } });
-    mustFilter.push(...metadataFilterClauses(metadataFilter), ...authorClauses(filters.author));
+    mustFilter.push(...metadataFilterClauses(metadataFilter), ...authorClauses(filters.author), ...sinceClauses(filters.since));
 
     const points: any[] = [];
     let offset: string | number | null | undefined;
     do {
         const page = await client.scroll(collectionName, {
-            filter: { must: mustFilter, must_not: [{ key: "type", match: { value: SETTINGS_TYPE } }] },
+            filter: { must: mustFilter, must_not: [{ key: "type", match: { value: SETTINGS_TYPE } }, expiredClause()] },
             limit: Math.max(limit, LIST_PAGE_SIZE),
             ...(offset != null ? { offset } : {}),
             with_payload: true,
@@ -367,9 +370,9 @@ async function listMemory(projectName: string, memoryType: string | null = null,
         if (points.filter((point: any) => !String(point.payload?.content ?? "").startsWith(PLACEHOLDER_PREFIX)).length >= limit) break;
     } while (offset != null);
 
-    return sinceOnly(points
+    return points
         .filter((point: any) => !String(point.payload?.content ?? "").startsWith(PLACEHOLDER_PREFIX))
-        .map((point: any) => toQueryResult(point)), filters.since)
+        .map((point: any) => toQueryResult(point))
         .sort((a: QueryResult, b: QueryResult) => String(b.timestamp).localeCompare(String(a.timestamp)))
         .slice(0, limit);
 }
@@ -405,19 +408,21 @@ async function searchHive(caller: string, targets: string[], q: HiveQuery): Prom
         const extra = [
             ...(q.memory_type ? [{ key: "type", match: { value: q.memory_type } }] : []),
             ...metadataFilterClauses(q.metadata_filter ?? null),
-            ...authorClauses(q.author)
+            ...authorClauses(q.author),
+            ...sinceClauses(q.since)
         ];
         const filter = foreignFilter(project, visibility, extra);
+        filter.must_not.push(expiredClause());
         if (vector) {
             const { points } = await client.query(bankName(project), { query: vector, limit, filter, with_payload: true });
-            return sinceOnly(points
+            return points
                 .filter(hit => hit.score >= minScore && isVisibleToForeign(hit.payload, visibility))
-                .map(hit => toQueryResult(hit, project)), q.since);
+                .map(hit => toQueryResult(hit, project));
         }
         const page = await client.scroll(bankName(project), { filter, limit: Math.max(limit, LIST_PAGE_SIZE), with_payload: true, with_vector: false });
-        return sinceOnly(page.points
+        return page.points
             .filter(point => isVisibleToForeign(point.payload, visibility))
-            .map(point => toQueryResult(point, project)), q.since)
+            .map(point => toQueryResult(point, project))
             .sort((a, b) => String(b.timestamp).localeCompare(String(a.timestamp)));
     }));
 

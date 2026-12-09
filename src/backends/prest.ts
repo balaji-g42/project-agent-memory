@@ -170,6 +170,14 @@ class PrestVectorClient implements VectorClient {
                         END IF;
                         CONTINUE;
                     END IF;
+                    IF clause ? 'range' THEN
+                        IF p_payload #>> path_arr IS NULL
+                           OR (clause->'range' ? 'gte' AND (p_payload #>> path_arr) COLLATE "C" < (clause->'range'->>'gte') COLLATE "C")
+                           OR (clause->'range' ? 'lte' AND (p_payload #>> path_arr) COLLATE "C" > (clause->'range'->>'lte') COLLATE "C") THEN
+                            RETURN false;
+                        END IF;
+                        CONTINUE;
+                    END IF;
                     values_arr := COALESCE(clause->'match'->'any', jsonb_build_array(clause->'match'->'value'));
                     matched := false;
                     FOR val IN SELECT * FROM jsonb_array_elements(values_arr) LOOP
@@ -184,6 +192,14 @@ class PrestVectorClient implements VectorClient {
                 END LOOP;
                 FOR clause IN SELECT * FROM jsonb_array_elements(COALESCE(p_filter->'must_not', '[]'::jsonb)) LOOP
                     path_arr := string_to_array(clause->>'key', '.');
+                    IF clause ? 'range' THEN
+                        IF p_payload #>> path_arr IS NOT NULL
+                           AND NOT (clause->'range' ? 'gte' AND (p_payload #>> path_arr) COLLATE "C" < (clause->'range'->>'gte') COLLATE "C")
+                           AND NOT (clause->'range' ? 'lte' AND (p_payload #>> path_arr) COLLATE "C" > (clause->'range'->>'lte') COLLATE "C") THEN
+                            RETURN false;
+                        END IF;
+                        CONTINUE;
+                    END IF;
                     values_arr := COALESCE(clause->'match'->'any', jsonb_build_array(clause->'match'->'value'));
                     FOR val IN SELECT * FROM jsonb_array_elements(values_arr) LOOP
                         IF (p_payload #> path_arr) @> val THEN

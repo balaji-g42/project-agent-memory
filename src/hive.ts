@@ -14,7 +14,7 @@ import {
 } from "./hiveConstants.js";
 
 export type Visibility = "public" | "private";
-type Clause = { key: string; match: { value?: any; any?: any[] } };
+type Clause = { key: string; match?: { value?: any; any?: any[] }; range?: { gte?: string; lte?: string } };
 type HiveFilter = { must: Clause[]; must_not: Clause[] };
 
 const PLACEHOLDER_PREFIX = "Initial placeholder for ";
