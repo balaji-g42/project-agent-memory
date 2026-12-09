@@ -142,7 +142,7 @@ Code structure graph of a repo (functions, classes, imports, calls), parsed with
 { "project_name": "my-app", "op": "query", "query": "verifyChain", "depth": 1 }
 ```
 
-`op: "query"` matches by exact name first, then semantic, and walks call/import edges up to `depth` (0-3); `relation` restricts the edge type, `limit` (1-20) the seed matches. `op: "index"` with `root` (absolute repo path) builds or refreshes the graph incrementally; `op: "stats"` reports whether it is indexed. Any user with access to the hive can index and query any project's graph, since teams share code bases.
+`op: "query"` matches symbol names first (exact, then names containing the query, ignoring case and separators), fills the remaining seeds with semantic matches, and walks call/import edges up to `depth` (0-3); `relation` restricts the edge type, `limit` (1-20) the seed matches. `op: "index"` with `root` (absolute repo path) builds or refreshes the graph incrementally; `op: "stats"` reports whether it is indexed. Any user with access to the hive can index and query any project's graph, since teams share code bases.
 
 ## Working pattern
 

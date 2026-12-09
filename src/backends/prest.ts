@@ -163,6 +163,13 @@ class PrestVectorClient implements VectorClient {
                 END IF;
                 FOR clause IN SELECT * FROM jsonb_array_elements(COALESCE(p_filter->'must', '[]'::jsonb)) LOOP
                     path_arr := string_to_array(clause->>'key', '.');
+                    IF clause->'match' ? 'text' THEN
+                        IF strpos(regexp_replace(lower(COALESCE(p_payload #>> path_arr, '')), '[^[:alnum:]]', '', 'g'),
+                                  regexp_replace(lower(clause->'match'->>'text'), '[^[:alnum:]]', '', 'g')) = 0 THEN
+                            RETURN false;
+                        END IF;
+                        CONTINUE;
+                    END IF;
                     values_arr := COALESCE(clause->'match'->'any', jsonb_build_array(clause->'match'->'value'));
                     matched := false;
                     FOR val IN SELECT * FROM jsonb_array_elements(values_arr) LOOP

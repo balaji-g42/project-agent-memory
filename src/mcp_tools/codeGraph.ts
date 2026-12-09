@@ -12,6 +12,7 @@ const MAX_CODE_NODES = 100000;
 const EMBED_BATCH = 64;
 const UPSERT_BATCH = 256;
 const MAX_QUERY_NODES = 40;
+const NAME_SCAN_FACTOR = 10;
 const MAX_EDGES_SHOWN = 12;
 const MAX_SEED_EDGES_SHOWN = 40;
 const MAX_OUTPUT_CHARS = 6000;
@@ -267,15 +268,19 @@ const TRUST_HEADER =
     "unresolved: lists call sites that match a repo symbol name but could not be bound to one definition; grep only for those and for dynamic dispatch. " +
     "Answer from this directly; Read a file only to see code.\n";
 
-function renderCodeGraph(seeds: string[], nodes: Map<string, CodeNode>, exact: boolean, expand: Set<string> = new Set(seeds), offset: number = 0): string {
+function renderCodeGraph(seeds: string[], nodes: Map<string, CodeNode>, named: Set<string>, expand: Set<string> = new Set(seeds), offset: number = 0): string {
     if (!seeds.length) return "No matching code nodes.";
     const order = [...seeds, ...[...nodes.keys()].filter((id) => !seeds.includes(id))].filter((id) => nodes.has(id));
-    let out = exact ? TRUST_HEADER : TRUST_HEADER + "No symbol has exactly this name; * lines are the closest semantic matches.\n";
+    const semantic = seeds.some((id) => !named.has(id));
+    let out = TRUST_HEADER;
+    if (semantic) out += named.size
+        ? "= lines contain the name; * lines are the closest semantic matches.\n"
+        : "No symbol name contains this text; * lines are the closest semantic matches.\n";
     for (let i = offset; i < order.length; i++) {
         const node = nodes.get(order[i])!;
         const seed = seeds.includes(node.node_id);
         const callers = node.in.filter((e) => e.relation === "calls").length;
-        const head = `${seed ? (exact ? "=" : "*") : "-"} ${node.label}  ${location(node)}${seed ? `  (${callers} caller${callers === 1 ? "" : "s"})` : ""}`;
+        const head = `${seed ? (named.has(node.node_id) ? "=" : "*") : "-"} ${node.label}  ${location(node)}${seed ? `  (${callers} caller${callers === 1 ? "" : "s"})` : ""}`;
         const max = seed ? MAX_SEED_EDGES_SHOWN : MAX_EDGES_SHOWN;
         const block = (expand.has(node.node_id) ? [
             head,
@@ -306,25 +311,37 @@ async function queryCodeGraph(
     const collectionName = codeCollection(projectName);
     const projectFilter = { key: "project", match: { value: projectName } };
 
-    const [vector] = await embedTexts([query]);
-    const [byVector, byName] = await Promise.all([
-        client.query(collectionName, { query: vector, limit, filter: { must: [projectFilter] }, with_payload: true }),
-        client.scroll(collectionName, {
-            filter: { must: [projectFilter, { key: "metadata.label", match: { any: [query, `${query}()`, `.${query}()`] } }] },
-            limit,
-            with_payload: true,
-            with_vector: false
-        })
+    const byLabel = (match: { any: string[] } | { text: string }, n: number) => client.scroll(collectionName, {
+        filter: { must: [projectFilter, { key: "metadata.label", match }] },
+        limit: n,
+        with_payload: true,
+        with_vector: false
+    });
+    const [byExact, bySubstring] = await Promise.all([
+        byLabel({ any: [query, `${query}()`, `.${query}()`] }, limit),
+        /[\p{L}\p{N}]/u.test(query) ? byLabel({ text: query }, limit * NAME_SCAN_FACTOR) : Promise.resolve({ points: [] })
     ]);
+    const substringHits = bySubstring.points
+        .map((p) => p.payload?.metadata as CodeNode | undefined)
+        .filter((n): n is CodeNode => !!n)
+        .sort((a, b) => a.label.length - b.label.length);
 
     const nodes = new Map<string, CodeNode>();
     const seeds: string[] = [];
-    const exact = byName.points.length > 0;
-    for (const p of exact ? byName.points : byVector.points) {
-        const node = p.payload?.metadata as CodeNode | undefined;
-        if (!node || nodes.has(node.node_id)) continue;
-        nodes.set(node.node_id, node);
-        seeds.push(node.node_id);
+    const addSeeds = (found: Array<CodeNode | undefined>) => {
+        for (const node of found) {
+            if (seeds.length >= limit) return;
+            if (!node || nodes.has(node.node_id)) continue;
+            nodes.set(node.node_id, node);
+            seeds.push(node.node_id);
+        }
+    };
+    addSeeds([...byExact.points.map((p) => p.payload?.metadata as CodeNode | undefined), ...substringHits]);
+    const named = new Set(seeds);
+    if (seeds.length < limit) {
+        const [vector] = await embedTexts([query]);
+        const byVector = await client.query(collectionName, { query: vector, limit, filter: { must: [projectFilter] }, with_payload: true });
+        addSeeds(byVector.points.map((p) => p.payload?.metadata as CodeNode | undefined));
     }
 
     let frontier = [...seeds];
@@ -354,7 +371,7 @@ async function queryCodeGraph(
         }
     }
 
-    return renderCodeGraph(seeds, nodes, exact, expand, offset);
+    return renderCodeGraph(seeds, nodes, named, expand, offset);
 }
 
 async function searchCodeNodes(projectName: string, query: string, limit: number = 3, queryVector?: number[]): Promise<Array<{ score: number; label: string; location: string }>> {

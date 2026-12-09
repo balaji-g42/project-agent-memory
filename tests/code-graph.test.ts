@@ -55,7 +55,7 @@ describe('renderCodeGraph', () => {
     it('lists seeds first with edges resolved to labels and locations', () => {
         const nodes = parseGraph(graph, ROOT);
         const map = new Map<string, CodeNode>(nodes.map(n => [n.node_id, n]));
-        const out = renderCodeGraph(['b'], map, true);
+        const out = renderCodeGraph(['b'], map, new Set(['b']));
         const lines = out.trim().split('\n');
         expect(lines[0]).toMatch(/^Static code graph from a full tree-sitter parse/);
         expect(lines[1]).toBe('= loadConfig()  src/config.ts:L3  (1 caller)');
@@ -71,10 +71,10 @@ describe('renderCodeGraph', () => {
             links: [{ source: 'a', target: 'b', relation: 'calls', confidence: 'INFERRED' }]
         };
         const map = new Map<string, CodeNode>(parseGraph(raw, ROOT).map(n => [n.node_id, n]));
-        expect(renderCodeGraph(['a'], map, true)).toContain('\n  unresolved: element.hover L45, find L52\n');
-        expect(renderCodeGraph(['a'], map, true)).toContain('\n~ -calls-> loadConfig() (src/config.ts:L3)\n');
-        expect(renderCodeGraph(['b'], map, true)).not.toMatch(/^[ ~] -calls->/m);
-        const wide = renderCodeGraph(['b'], map, true, new Set(['a', 'b']));
+        expect(renderCodeGraph(['a'], map, new Set(['a']))).toContain('\n  unresolved: element.hover L45, find L52\n');
+        expect(renderCodeGraph(['a'], map, new Set(['a']))).toContain('\n~ -calls-> loadConfig() (src/config.ts:L3)\n');
+        expect(renderCodeGraph(['b'], map, new Set(['b']))).not.toMatch(/^[ ~] -calls->/m);
+        const wide = renderCodeGraph(['b'], map, new Set(['b']), new Set(['a', 'b']));
         expect(wide).toContain('~ -calls-> loadConfig()');
         expect(wide).not.toContain('  unresolved:');
     });
@@ -85,23 +85,31 @@ describe('renderCodeGraph', () => {
             links: []
         };
         const map = new Map<string, CodeNode>(parseGraph(many, ROOT).map(n => [n.node_id, n]));
-        const first = renderCodeGraph(['n0'], map, true);
+        const first = renderCodeGraph(['n0'], map, new Set(['n0']));
         const cut = Number(first.match(/offset=(\d+)/)![1]);
         expect(first).toContain(`... ${300 - cut} more nodes not shown; repeat the query with offset=${cut}`);
-        const next = renderCodeGraph(['n0'], map, true, new Set(['n0']), cut);
+        const next = renderCodeGraph(['n0'], map, new Set(['n0']), new Set(['n0']), cut);
         expect(next.split('\n')[1]).toBe(`- fn${cut}_${'x'.repeat(30)}()  src/a.ts:L${cut}`);
     });
 
     it('marks semantic seeds with * and says they are only semantic matches', () => {
         const nodes = parseGraph(graph, ROOT);
         const map = new Map<string, CodeNode>(nodes.map(n => [n.node_id, n]));
-        const out = renderCodeGraph(['b'], map, false);
-        expect(out).toContain('No symbol has exactly this name');
+        const out = renderCodeGraph(['b'], map, new Set());
+        expect(out).toContain('No symbol name contains this text');
         expect(out).toContain('\n* loadConfig()  src/config.ts:L3');
     });
 
+    it('marks name hits with = above semantic seeds with *', () => {
+        const map = new Map<string, CodeNode>(parseGraph(graph, ROOT).map(n => [n.node_id, n]));
+        const out = renderCodeGraph(['b', 'a'], map, new Set(['b']));
+        expect(out).toContain('= lines contain the name; * lines are the closest semantic matches');
+        expect(out).toContain('\n= loadConfig()  src/config.ts:L3');
+        expect(out).toContain('\n* main()  src/index.ts:L10');
+    });
+
     it('reports no matches for an empty result', () => {
-        expect(renderCodeGraph([], new Map(), true)).toBe('No matching code nodes.');
+        expect(renderCodeGraph([], new Map(), new Set())).toBe('No matching code nodes.');
     });
 });
 
