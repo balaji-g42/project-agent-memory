@@ -36,6 +36,7 @@ import {
     type Visibility
 } from "../hive.js";
 import { currentUser, withChain } from "../identity.js";
+import { route } from "../router.js";
 
 interface ReadFilters {
     author?: string;
@@ -308,12 +309,17 @@ async function queryMemory(projectName: string, queryText: string, memoryType: s
     if (memoryType) mustFilter.push({ key: "type", match: { value: memoryType } });
     mustFilter.push(...metadataFilterClauses(metadataFilter), ...authorClauses(filters.author), ...sinceClauses(filters.since));
 
-    const { points: results } = await client.query(collectionName, {
+    const search = (must: any[]) => client.query(collectionName, {
         with_payload: true,
         query: vector,
         limit: topK,
-        filter: { must: mustFilter, must_not: [{ key: "type", match: { value: SETTINGS_TYPE } }, expiredClause()] }
+        filter: { must, must_not: [{ key: "type", match: { value: SETTINGS_TYPE } }, expiredClause()] }
     });
+    const span: { from?: string; to?: string } = filters.since ? {} : route(queryText);
+    const windowed = span.from
+        ? (await search([...mustFilter, { key: "timestamp", range: { gte: span.from, ...(span.to ? { lte: new Date(Date.parse(span.to) - 1).toISOString() } : {}) } }])).points
+        : [];
+    const results = windowed.length ? windowed : (await search(mustFilter)).points;
 
     const formattedResults: QueryResult[] = results.map((hit: any) => toQueryResult(hit));
 

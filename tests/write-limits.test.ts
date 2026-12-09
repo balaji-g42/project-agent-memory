@@ -77,6 +77,13 @@ describe('Write limits', () => {
         expect(live[0].content).not.toBe('lighthouse lamp replacement log');
     }, 120000);
 
+    it('narrows a search to the time the query names, and falls back when that window is empty', async () => {
+        const [entry] = parse(await create({ memory_type: 'progress', content: 'orchard irrigation pump replaced' }));
+        const read = async (query_text: string) => parse(await client.callTool({ name: 'memory_read', arguments: { project_name: PROJECT, queries: [{ query_text, memory_type: 'progress', limit: 5 }] } })).map((r: any) => r.id);
+        expect(await read('orchard irrigation pump today')).toContain(entry.id);
+        expect(await read('orchard irrigation pump in March 2020')).toContain(entry.id);
+    }, 120000);
+
     it('rewrites the chunk group when a long entry is updated', async () => {
         const note = (topic: string, n: number) => Array.from({ length: n }, (_, i) => `Note ${i} on ${topic} with detail ${i * 7}.`).join(' ');
         const group = async (head: string) => parse(await client.callTool({ name: 'memory_read', arguments: { project_name: PROJECT, queries: [{ memory_type: 'customData', metadata_filter: { chunkGroup: head }, limit: 100 }] } }));
