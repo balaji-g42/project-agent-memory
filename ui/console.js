@@ -846,7 +846,6 @@ function ensure3d() {
         .onNodeClick(n => pickNode(n.id))
         .onBackgroundClick(() => { if (!g.linking) selectNode(null); })
         .onNodeHover(n => { spin.hover = !!n; spinNow(); })
-        .warmupTicks(100)
         .cooldownTicks(Infinity)
         .cooldownTime(Infinity)
         .onEngineTick(orbitTick);
@@ -906,31 +905,44 @@ function legend() {
     }));
 }
 
+function clearGraph(mode, project) {
+    Object.assign(g, { mode, project, nodes: new Map(), links: [], allLinks: [], next: null, total: 0, selected: null, matches: new Set(), linking: null });
+    g.view3?.graphData({ nodes: [], links: [] });
+    $("link-banner").hidden = true;
+    document.querySelector("[data-action=graph-more]").hidden = true;
+    selectNode(null);
+    $("graph-count").textContent = "Loading…";
+}
+
 async function openGraph(mode) {
+    if (g.mode !== mode) clearGraph(mode, "");
     $("type-field").hidden = mode !== "memory";
     $("graph-query").placeholder = mode === "memory" ? "Search memory by meaning" : "Find a file or function";
     $("graph-canvas").setAttribute("aria-label", mode === "memory" ? "Memory graph" : "Code graph");
     $("graph-error").textContent = "";
     let lists;
-    try { lists = await call(ADMIN + "graph/projects"); } catch (error) { $("graph-error").textContent = `Couldn't load projects: ${error.message}`; return; }
+    try { lists = await call(ADMIN + "graph/projects"); } catch (error) {
+        if (g.mode !== mode) return;
+        $("graph-error").textContent = `Couldn't load projects: ${error.message}`;
+        if (!g.nodes.size) $("graph-count").textContent = "";
+        return;
+    }
+    if (g.mode !== mode) return;
     const names = mode === "memory" ? lists.memory : lists.code;
     const want = g.mode === mode && names.includes(g.project) ? g.project : names.includes(localStorage.getItem("pam-graph-" + mode)) ? localStorage.getItem("pam-graph-" + mode) : names[0];
     $("graph-project").replaceChildren(...names.map(n => el("option", { value: n, textContent: n, selected: n === want })));
     if (!names.length) {
         $("graph-error").textContent = mode === "code" ? "No code graph yet. Index a code base with code_graph op=index first." : "No memory projects yet.";
+        $("graph-count").textContent = "";
         return;
     }
-    if (g.mode === mode && g.project === want && g.nodes.size) return draw();
-    g.mode = mode;
+    if (g.project === want && g.nodes.size) return draw();
     await loadGraph(want);
 }
 
 async function loadGraph(project, type = $("graph-type").value) {
-    Object.assign(g, { project, nodes: new Map(), allLinks: [], next: null, total: 0, selected: null, matches: new Set(), linking: null });
+    clearGraph(g.mode, project);
     localStorage.setItem("pam-graph-" + g.mode, project);
-    $("link-banner").hidden = true;
-    selectNode(null);
-    $("graph-count").textContent = "Loading…";
     await loadPage(type, true);
 }
 
@@ -939,12 +951,15 @@ async function loadPage(type = $("graph-type").value, first = false) {
     if (g.next) q.set("after", g.next);
     if (g.mode === "memory" && type) q.set("type", type);
     $("graph-error").textContent = "";
+    const asked = g.nodes;
     let page;
     try { page = await call(`${ADMIN}graph/${g.mode}?${q}`); } catch (error) {
+        if (g.nodes !== asked) return;
         $("graph-error").textContent = `Couldn't load the graph: ${error.message}`;
         $("graph-count").textContent = "";
         return;
     }
+    if (g.nodes !== asked) return;
     for (const n of page.nodes) g.nodes.set(n.id, n);
     g.next = page.next;
     if (page.links) g.allLinks = page.links.map(l => ({ id: l.id, source_id: l.source, target_id: l.target, relation: l.relation }));
@@ -980,7 +995,9 @@ setInterval(liveRefresh, 5000);
 async function fetchNodes(ids) {
     const missing = [...new Set(ids)].filter(id => id && !g.nodes.has(id)).slice(0, MAX_FETCH);
     if (!missing.length) return 0;
+    const asked = g.nodes;
     const { nodes } = await call(`${ADMIN}graph/${g.mode}/nodes?${new URLSearchParams({ project: g.project, ids: missing.join(g.mode === "code" ? "\n" : ",") })}`);
+    if (g.nodes !== asked) return 0;
     for (const n of nodes) g.nodes.set(n.id, n);
     return nodes.length;
 }
