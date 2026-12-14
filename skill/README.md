@@ -78,7 +78,7 @@ Minimum config - the server runs via `npx`, embeds locally with ONNX, and needs 
   "mcpServers": {
     "mem": {
       "command": "npx",
-      "args": ["-y", "project-agent-memory@3.4.4"],
+      "args": ["-y", "project-agent-memory@4.0.0"],
       "env": {
         "PREST_URL": "http://localhost:3000",
         "PREST_JWT_KEY": "your_prest_jwt_key"
@@ -230,4 +230,4 @@ MIT License
 
 ## Version
 
-3.4.4
+4.0.0

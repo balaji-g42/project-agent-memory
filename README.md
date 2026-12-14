@@ -28,7 +28,7 @@ A TypeScript MCP (Model Context Protocol) server that gives a coding agent persi
 Run one command in a terminal:
 
 ```bash
-npx -y project-agent-memory@3.4.4 setup
+npx -y project-agent-memory@4.0.0 setup
 ```
 
 On Linux x64, prefix it with `ONNXRUNTIME_NODE_INSTALL_CUDA=skip`. PAM embeds on the CPU, and without the prefix `onnxruntime-node` tries to download a GPU add-on whose link is gone, so the install fails.

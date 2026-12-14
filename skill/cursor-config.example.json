@@ -4,7 +4,7 @@
       "command": "npx",
       "args": [
         "-y",
-        "project-agent-memory@3.4.4"
+        "project-agent-memory@4.0.0"
       ],
       "env": {
         "PREST_URL": "http://localhost:3000",

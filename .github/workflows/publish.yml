@@ -27,7 +27,7 @@ jobs:
         working-directory: stack/pgvector
         run: |
           mkdir -p secrets
-          for f in postgres_password prest_jwt_key pam_server_key; do openssl rand -hex 32 > secrets/$f.txt; done
+          for f in postgres_password prest_jwt_key pam_server_key pam_auth_db_password; do openssl rand -hex 32 > secrets/$f.txt; done
           key=$(cat secrets/prest_jwt_key.txt)
           echo "::add-mask::$key"
           echo "PREST_JWT_KEY=$key" >> "$GITHUB_ENV"
