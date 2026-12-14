@@ -209,7 +209,7 @@ interface ImportResult {
 }
 
 // ----- Log memory entry -----
-async function logMemory(projectName: string, memoryType: MemoryType, content: string, topLevelId: string | null = null, metadata: Record<string, any> = {}, stamp: WriteStamp = {}): Promise<string> {
+async function logMemory(projectName: string, memoryType: MemoryType, content: string, topLevelId: string | null = null, metadata: Record<string, any> = {}, stamp: WriteStamp = {}, textToEmbed: string = content): Promise<string> {
     if (!MEMORY_TYPES.includes(memoryType)) {
         throw new Error(`Invalid memory type: ${memoryType}`);
     }
@@ -218,7 +218,7 @@ async function logMemory(projectName: string, memoryType: MemoryType, content: s
     const collectionName = await initMemoryBank(projectName);
 
     // Embed content with caching
-    const vectors = await getCachedEmbeddings([content], "document");
+    const vectors = await getCachedEmbeddings([textToEmbed], "document");
     const vector = vectors[0];
 
     const pointId = topLevelId ? toPointId(topLevelId) : uuidv4();
@@ -794,7 +794,7 @@ async function updateStructuredContext(projectName: string, contextType: "produc
         pointId
     };
 
-    await logMemory(projectName, "contextHistory", JSON.stringify(historyEntry));
+    await logMemory(projectName, "contextHistory", JSON.stringify(historyEntry), null, {}, {}, JSON.stringify({ contextType, changes: patchContent }));
 
     // Invalidate context cache
     const cacheKey = cacheKeys.structuredContext(projectName, contextType);
@@ -814,7 +814,7 @@ async function createKnowledgeLink(projectName: string, edges: GraphEdgeInput[])
     const contents = edges.map(edge =>
         edge.description || `${edge.from_id} ${edge.relation} ${edge.to_id}`
     );
-    const vectors = await getCachedEmbeddings(contents, "document");
+    const vectors = await getCachedEmbeddings(edges.map(edge => edge.description || edge.relation), "document");
 
     const points = edges.map((edge, i) => ({
         id: uuidv4(),
@@ -1085,7 +1085,7 @@ async function initializeWorkspace(projectName: string, workspaceInfo: Workspace
 
         // Store workspace detection result
         const workspaceData = JSON.stringify(workspaceStructure);
-        const vector = (await embedTexts([workspaceData], "document"))[0];
+        const vector = (await embedTexts([JSON.stringify({ ...workspaceStructure, timestamp: undefined })], "document"))[0];
 
         const pointId = uuidv4();
         const point = {

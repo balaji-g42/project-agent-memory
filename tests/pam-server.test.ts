@@ -144,6 +144,35 @@ live('pam-server over HTTP', () => {
         await call(alice.token, 'memory_delete', { project_name: PROJECT, ids: [JSON.parse(created.text)[0].id] });
     }, 120000);
 
+    it('saves linked, chunked and context writes when the client embeds', async () => {
+        const save = async (tool: string, args: Record<string, unknown>) => {
+            const vectors: Record<string, string> = {};
+            for (let round = 0; round < 4; round++) {
+                const res = await post(alice.token, tool, { project_name: PROJECT, ...args }, undefined, { vectors });
+                if (res.status !== 428) {
+                    expect(res.status).toBe(200);
+                    return JSON.parse(res.text);
+                }
+                for (const text of JSON.parse(res.text).embed) {
+                    const v = new Array(768).fill(0);
+                    v[[...text].reduce((sum: number, c: string) => (sum * 31 + c.charCodeAt(0)) % 768, 7)] = 1;
+                    vectors[text] = encode(v);
+                }
+            }
+            throw new Error(`${tool} still needed embeddings after 4 rounds`);
+        };
+        const item = (content: string, extra = {}) => ({ items: [{ memory_type: 'progress', content, ...extra }] });
+        const [first] = await save('memory_create', item('client link target'));
+        const [linked] = await save('memory_create', item('client linked entry', { links: [{ to_id: first.id, relation: 'explains' }] }));
+        expect(linked.linked).toEqual([{ to: first.id, relation: 'explains' }]);
+        const [auto] = await save('memory_create', item('client link target'));
+        expect(auto.linked).toContainEqual({ to: first.id, relation: 'similar' });
+        await save('memory_create', item('long client entry. '.repeat(400)));
+        await save('memory_context', { active_context: { currentFocus: 'client embedded focus' } });
+        const context = await call(alice.token, 'memory_context', { project_name: PROJECT });
+        expect(context.text).toContain('client embedded focus');
+    }, 120000);
+
     it('embeds on the server when the client asks', async () => {
         const args = { project_name: PROJECT, items: [{ memory_type: 'progress', content: 'server embedded entry' }] };
         const created = await post(alice.token, 'memory_create', args, undefined, { embed_on_server: true });
