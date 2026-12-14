@@ -255,7 +255,7 @@ function renderEdges(edges: CodeEdge[], arrow: string, nodes: Map<string, CodeNo
     const lines = edges.slice(0, max).map((e) => {
         const other = nodes.get(e.id);
         const name = other ? `${other.label} (${location(other)})` : e.id;
-        return `${e.confidence === "INFERRED" ? "~ " : "  "}${arrow.replace("%", e.relation)} ${name}`;
+        return `${e.confidence === "INFERRED" ? "~ " : "  "}${arrow.replaceAll("%", e.relation)} ${name}`;
     });
     if (edges.length > max) lines.push(`  ... ${edges.length - max} more`);
     return lines;
