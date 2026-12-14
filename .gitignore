@@ -111,3 +111,4 @@ Thumbs.db
 
 # Playwright MCP snapshots and screenshots
 .playwright-mcp/
+reembed-progress.json

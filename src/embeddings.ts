@@ -3,13 +3,19 @@ import OnnxProvider from "./embeddings/onnx.js";
 import OpenAICompatibleProvider from "./embeddings/openaiCompatible.js";
 import GeminiVertexProvider from "./embeddings/geminiVertex.js";
 import OpenRouterProvider from "./embeddings/openrouter.js";
+import ClientVectorProvider from "./embeddings/clientVectors.js";
 import type EmbeddingProviderBase from "./embeddings/providerBase.js";
 
 const SUPPORTED_PROVIDERS = ["onnx", "openai", "gemini", "openrouter"] as const;
 
 let embeddingProvider: EmbeddingProviderBase | undefined;
+let clientVectors: ClientVectorProvider | undefined;
 
-function getEmbeddingProvider(): EmbeddingProviderBase {
+function useClientVectors(): void {
+    clientVectors = new ClientVectorProvider();
+}
+
+function localEmbeddingProvider(): EmbeddingProviderBase {
     if (!embeddingProvider) {
         const provider = config.EMBEDDING_PROVIDER.toLowerCase();
 
@@ -41,13 +47,26 @@ function getEmbeddingProvider(): EmbeddingProviderBase {
     return embeddingProvider;
 }
 
-async function embedTexts(texts: string[]): Promise<number[][]> {
-    return getEmbeddingProvider().embedTexts(texts);
+function getEmbeddingProvider(): EmbeddingProviderBase {
+    return clientVectors ?? localEmbeddingProvider();
 }
 
-async function embedText(text: string): Promise<number[]> {
-    const vectors = await embedTexts([text]);
+type EmbedKind = "query" | "document";
+
+function withTask(texts: string[], kind: EmbedKind): string[] {
+    if (!/nomic-embed-text/i.test(config.EMBEDDING_MODEL)) return texts;
+    const prefix = kind === "query" ? "search_query: " : "search_document: ";
+    return texts.map(text => prefix + text);
+}
+
+async function embedTexts(texts: string[], kind: EmbedKind): Promise<number[][]> {
+    return getEmbeddingProvider().embedTexts(withTask(texts, kind));
+}
+
+async function embedText(text: string, kind: EmbedKind): Promise<number[]> {
+    const vectors = await embedTexts([text], kind);
     return vectors[0];
 }
 
-export { embedText, embedTexts, getEmbeddingProvider, SUPPORTED_PROVIDERS };
+export { embedText, embedTexts, withTask, getEmbeddingProvider, localEmbeddingProvider, useClientVectors, SUPPORTED_PROVIDERS };
+export type { EmbedKind };

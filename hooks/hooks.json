@@ -11,6 +11,16 @@
         ]
       }
     ],
+    "SessionEnd": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node \"${CLAUDE_PLUGIN_ROOT}/hooks/inject.cjs\""
+          }
+        ]
+      }
+    ],
     "UserPromptSubmit": [
       {
         "hooks": [
@@ -24,7 +34,7 @@
     ],
     "PreToolUse": [
       {
-        "matcher": "Grep|Glob",
+        "matcher": "Grep|Glob|Read|Edit|Write|MultiEdit|Bash|mcp__.*memory_admin|mcp__(plugin_pam_mem|mem)__code_graph",
         "hooks": [
           {
             "type": "command",
@@ -59,12 +69,24 @@
     ],
     "PostToolUseFailure": [
       {
-        "matcher": "mcp__(plugin_pam_mem|mem)__memory_(create|update)",
+        "matcher": "Bash|PowerShell|mcp__(plugin_pam_mem|mem)__memory_(create|update)",
         "hooks": [
           {
             "type": "command",
             "command": "node \"${CLAUDE_PLUGIN_ROOT}/hooks/inject.cjs\"",
             "timeout": 5
+          }
+        ]
+      }
+    ],
+    "PermissionDenied": [
+      {
+        "matcher": "Skill",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node \"${CLAUDE_PLUGIN_ROOT}/hooks/inject.cjs\"",
+            "timeout": 15
           }
         ]
       }

@@ -10,7 +10,7 @@ Nothing is sent to the author. The plugin has no telemetry, analytics, or tracki
 
 The plugin stores the memory entries, project context, and code-graph data that your agent writes. That data goes only to the services you configure:
 
-- **Storage backend** - the Qdrant instance or PostgreSQL/pgvector (direct or via pREST) set in your environment. You choose and control it.
+- **Storage backend** - the PostgreSQL/pgvector store (via pREST) set in your environment. You choose and control it.
 - **Embedding provider** - `onnx` (the default) runs locally and sends nothing out. If you set `EMBEDDING_PROVIDER` to `openai`, `gemini`, or `openrouter`, memory text is sent to that provider to create embeddings.
 - **Summarizer provider** - if you configure one (for example OpenRouter), text you ask it to summarize is sent to that provider.
 
@@ -22,7 +22,7 @@ API keys and database credentials are read from your environment or config files
 
 ## Deleting data
 
-Your data lives in your storage backend. Delete it with the `memory_delete` / `memory_admin` tools or directly in Qdrant or PostgreSQL.
+Your data lives in your storage backend. Delete it with the `memory_delete` / `memory_admin` tools or directly in PostgreSQL.
 
 ## Contact
 

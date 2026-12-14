@@ -142,8 +142,8 @@ Edges are stored in the same collection as ordinary points with `type = "knowled
 | Parameter | Type | Required | Description |
 |-----------|------|----------|-------------|
 | `project_name` | string | yes | Project name |
-| `op` | enum | yes | `export`, `import`, `summarize`, `delete_collection`, `list_projects`, `set_visibility`, `list_archive`, `restore`, `purge` or `history` |
-| `ids` | string[] | `restore`, `purge`, `history` | Entry ids |
+| `op` | enum | yes | `export`, `import`, `summarize`, `delete_collection`, `create_collection`, `list_projects`, `set_visibility`, `list_archive`, `restore`, `purge`, `history` or `verify` |
+| `ids` | string[] | `restore`, `purge`, `history`, `verify` | Entry ids |
 | `visibility` | enum | `op=set_visibility` | `public` or `private`: the project default |
 | `memory_types` | enum[] | no | `op=export`: types to include; defaults to the structured contexts, decisions and progress |
 | `markdown` | string | `op=import` | Markdown in this server's own export format |

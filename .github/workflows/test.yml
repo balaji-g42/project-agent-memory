@@ -1,0 +1,44 @@
+name: Test
+
+on:
+  pull_request:
+    branches: [master]
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+
+      - run: npm ci
+      - run: node bin/fetch-grammars.cjs
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      - run: npm run build
+
+      - name: Start Postgres and pREST
+        working-directory: stack/pgvector
+        run: |
+          mkdir -p secrets
+          for f in postgres_password prest_jwt_key pam_server_key pam_auth_db_password; do openssl rand -hex 32 > secrets/$f.txt; done
+          key=$(cat secrets/prest_jwt_key.txt)
+          echo "::add-mask::$key"
+          echo "PREST_JWT_KEY=$key" >> "$GITHUB_ENV"
+          docker compose up -d --wait postgres prest
+          for i in $(seq 1 30); do curl -s -o /dev/null http://127.0.0.1:3000/ && break; sleep 2; done
+
+      - run: node dist/server/index.js migrate
+        env:
+          PREST_URL: http://127.0.0.1:3000
+          PREST_DATABASE: memory
+
+      - run: npm test -- --roots '<rootDir>/tests'
+        env:
+          PREST_URL: http://127.0.0.1:3000
+          PREST_DATABASE: memory

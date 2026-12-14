@@ -71,6 +71,7 @@ async function registerPrestQuery(location: string, name: string, readSql: strin
 }
 
 export {
+    base64url,
     DISTANCE_OPERATORS,
     toVectorLiteral,
     toVectorHeaderValue,

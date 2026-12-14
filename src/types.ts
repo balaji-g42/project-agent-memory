@@ -16,15 +16,16 @@ export interface Config {
     ONNX_DTYPE: string;
     OPENAI_BASE_URL: string;
     OPENAI_API_KEY: string;
-    QDRANT_URL: string;
-    QDRANT_API_KEY: string | null;
     POOL_SIZE: number;
-    MEMORY_BACKEND: string;
-    POSTGRES_URL: string;
-    POSTGRES_PASSWORD: string | null;
     PREST_URL: string | null;
     PREST_JWT_KEY: string | null;
     PREST_REGISTER_ADMIN: string;
+    PREST_APP_USER: string;
+    PAM_SERVER_URL: string | null;
+    PAM_TOKEN: string | null;
+    PAM_EMAIL: string | null;
+    EMBED_ON: "local" | "server";
+    PAM_ADMIN_USER: string;
     PREST_DATABASE: string;
     CACHE_TTL_SECONDS: number;
     EMBEDDING_CACHE_SIZE: number;
@@ -37,13 +38,7 @@ export interface CacheItem<T> {
     expiry: number;
 }
 
-export interface QdrantPoint {
-    id: string;
-    vector: number[];
-    payload: Record<string, any>;
-}
-
-type FilterClause = { key: string; match: { value?: any; any?: any[] } };
+type FilterClause = { key: string; match?: { value?: any; any?: any[]; text?: string }; range?: { gte?: string; lte?: string } };
 
 export type VectorFilter = { must?: FilterClause[]; must_not?: FilterClause[] } | null | undefined;
 
@@ -56,6 +51,7 @@ export interface VectorPoint {
 export interface VectorClient {
     getCollections(): Promise<{ collections: Array<{ name: string }> }>;
     getCollection(name: string): Promise<any>;
+    countByType(collection: string): Promise<Record<string, number>>;
     createCollection(name: string, options: { vectors: { size: number; distance: string } }): Promise<any>;
     deleteCollection(name: string): Promise<any>;
     upsert(

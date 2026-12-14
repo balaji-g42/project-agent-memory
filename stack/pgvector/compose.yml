@@ -1,17 +1,30 @@
-name: memory-postgres
+name: pam-server
 
 services:
   postgres:
-    image: pgvector/pgvector:pg17
+    container_name: pam-server-postgres
+    image: pgvector/pgvector:0.8.7-pg17
     restart: unless-stopped
+    command:
+      - postgres
+      - -c
+      - autovacuum_naptime=30s
+      - -c
+      - autovacuum_vacuum_scale_factor=0.05
+      - -c
+      - autovacuum_vacuum_insert_scale_factor=0.05
+      - -c
+      - autovacuum_analyze_scale_factor=0.02
     environment:
       - POSTGRES_DB=memory
-      - POSTGRES_USER=memory
+      - POSTGRES_USER=postgres
       - POSTGRES_PASSWORD_FILE=/run/secrets/postgres_password
     volumes:
       - ./postgres_data:/var/lib/postgresql/data
+      - ./init:/docker-entrypoint-initdb.d:ro
     secrets:
       - postgres_password
+      - pam_auth_db_password
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U memory -d memory"]
       interval: 15s
@@ -24,7 +37,8 @@ services:
     pids_limit: 200
 
   prest:
-    image: prest/prest:v2.4.2
+    container_name: pam-server-prest
+    image: prest/prest:v2.6.0
     restart: unless-stopped
     entrypoint: ["/bin/sh", "-c"]
     command:
@@ -33,20 +47,19 @@ services:
         export PREST_JWT_KEY="$$(cat /run/secrets/prest_jwt_key)";
         exec /app/entrypoint.sh
     environment:
-      - PREST_HTTP_PORT=3000
       - PREST_PG_HOST=postgres
-      - PREST_PG_PORT=5432
       - PREST_PG_USER=memory
       - PREST_PG_DATABASE=memory
-      - PREST_PG_SSL_MODE=disable
       - PREST_JWT_DEFAULT=true
-      - PREST_JWT_ALGO=HS256
       - PREST_AUTH_ENABLED=true
       - PREST_QUERIES_STORAGE=database
       - PREST_QUERIES_REGISTER_ENABLED=true
       - PREST_QUERIES_REGISTER_ADMINS=admin
       - PREST_QUERIES_LOCATION=/app/queries
-      - PREST_DEBUG=false
+      - PREST_ACCESS_RESTRICT=true
+      - PREST_QUERIES_RESTRICT=true
+      - PREST_BUILD_PLUGINS=0
+      - 'PREST_CONFIG_JSON={"queries":{"users":[{"name":"admin","scripts":[{"location":"auth","name":"*","permissions":["read","write"]}]},{"name":"pam-server-app","scripts":[{"location":"memory","name":"*","permissions":["read","write"]}]}]}}'
     ports:
       - "127.0.0.1:3000:3000"
     volumes:
@@ -57,13 +70,69 @@ services:
     depends_on:
       postgres:
         condition: service_healthy
-    cpus: "1.0"
+    cpus: "0.5"
     mem_limit: 512m
     mem_reservation: 256m
     pids_limit: 100
+
+  pam-server:
+    container_name: pam-server
+    image: ghcr.io/balaji-g42/project-agent-memory:latest
+    restart: unless-stopped
+    entrypoint: ["/bin/sh", "-c"]
+    command:
+      - >
+        export PREST_JWT_KEY="$$(cat /run/secrets/prest_jwt_key)";
+        export PAM_SERVER_KEY="$$(cat /run/secrets/pam_server_key)";
+        export PAM_AUTH_DATABASE_URL="postgres://pam_auth:$$(cat /run/secrets/pam_auth_db_password)@postgres:5432/memory";
+        exec node dist/server/index.js
+    environment:
+      - PREST_URL=http://prest:3000
+      - PREST_DATABASE=memory
+      - PORT=8000
+      - VECTOR_DIM=768
+      - EMBEDDING_PROVIDER=openai
+      - OPENAI_BASE_URL=http://tei:80/v1
+      - PAM_ADMIN_USER=admin
+      - PAM_PUBLIC_URL=http://localhost:8000
+    ports:
+      - "127.0.0.1:8000:8000"
+    volumes:
+      - ./pam_models:/models
+    secrets:
+      - prest_jwt_key
+      - pam_server_key
+      - pam_auth_db_password
+    depends_on:
+      postgres:
+        condition: service_healthy
+      prest:
+        condition: service_started
+      tei:
+        condition: service_started
+    cpus: "0.5"
+    mem_limit: 512m
+    mem_reservation: 256m
+    pids_limit: 100
+
+  tei:
+    container_name: pam-server-tei
+    image: ghcr.io/huggingface/text-embeddings-inference:cpu-1.10
+    restart: unless-stopped
+    command: ["--model-id", "nomic-ai/nomic-embed-text-v1.5", "--max-batch-tokens", "4096", "--max-concurrent-requests", "16"]
+    volumes:
+      - ./tei_data:/data
+    cpus: "2.0"
+    mem_limit: 1g
+    mem_reservation: 512m
+    pids_limit: 200
 
 secrets:
   postgres_password:
     file: ./secrets/postgres_password.txt
   prest_jwt_key:
     file: ./secrets/prest_jwt_key.txt
+  pam_server_key:
+    file: ./secrets/pam_server_key.txt
+  pam_auth_db_password:
+    file: ./secrets/pam_auth_db_password.txt

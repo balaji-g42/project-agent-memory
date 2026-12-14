@@ -1,5 +1,6 @@
 import { createHash } from "crypto";
-import { isAbsolute, relative, resolve } from "path";
+import { readFileSync } from "fs";
+import { basename, isAbsolute, join, normalize, relative, resolve } from "path";
 import { v5 as uuidv5 } from "uuid";
 import config from "../config.js";
 import { client } from "../init.js";
@@ -11,9 +12,11 @@ const MAX_CODE_NODES = 100000;
 const EMBED_BATCH = 64;
 const UPSERT_BATCH = 256;
 const MAX_QUERY_NODES = 40;
+const NAME_SCAN_FACTOR = 10;
 const MAX_EDGES_SHOWN = 12;
 const MAX_SEED_EDGES_SHOWN = 40;
 const MAX_OUTPUT_CHARS = 6000;
+const MARKER_NODE = "__code_base__";
 
 interface CodeEdge {
     id: string;
@@ -28,6 +31,7 @@ interface CodeNode {
     source_location: string;
     out: CodeEdge[];
     in: CodeEdge[];
+    unresolved?: string[];
     hash: string;
 }
 
@@ -77,7 +81,8 @@ function parseGraph(raw: any, root: string): CodeNode[] {
             source_file: toRelativePath(root, String(n.source_file ?? "")),
             source_location: String(n.source_location ?? ""),
             out: [],
-            in: []
+            in: [],
+            ...(Array.isArray(n.unresolved) && n.unresolved.length ? { unresolved: n.unresolved.map(String) } : {})
         });
     }
 
@@ -104,11 +109,88 @@ function embedText(node: CodeNode): string {
     return `${node.label} ${node.source_file}`.trim();
 }
 
-async function indexCodeGraph(projectName: string, rootDir: string): Promise<IndexResult> {
+async function extractNodes(rootDir: string): Promise<CodeNode[]> {
     const root = resolve(rootDir);
-    const graph = await extractCodeGraph(root);
-    const nodes = parseGraph(graph, root);
+    return parseGraph(await extractCodeGraph(root), root);
+}
+
+function checkNodes(raw: unknown): CodeNode[] {
+    if (!Array.isArray(raw) || raw.length > MAX_CODE_NODES) throw new Error(`nodes must be an array of at most ${MAX_CODE_NODES}`);
+    const edges = (list: unknown) => (Array.isArray(list) ? list : []).map((e: any) => ({
+        id: String(e?.id ?? ""),
+        relation: String(e?.relation ?? "related"),
+        ...(e?.confidence ? { confidence: String(e.confidence) } : {})
+    }));
+    return raw.map((n: any) => {
+        if (typeof n?.node_id !== "string" || !n.node_id) throw new Error("every node needs a node_id");
+        const node = {
+            node_id: n.node_id,
+            label: String(n.label ?? n.node_id),
+            source_file: String(n.source_file ?? ""),
+            source_location: String(n.source_location ?? ""),
+            out: edges(n.out),
+            in: edges(n.in),
+            ...(Array.isArray(n.unresolved) && n.unresolved.length ? { unresolved: n.unresolved.slice(0, 20).map(String) } : {})
+        };
+        return { ...node, hash: nodeHash(node) };
+    });
+}
+
+function matchIn(file: string, regex: RegExp): string | null {
+    try {
+        const m = readFileSync(file, "utf8").trim().match(regex);
+        return m ? m[1].trim() : null;
+    } catch {
+        return null;
+    }
+}
+
+function jsonName(file: string): string | null {
+    try {
+        const data = JSON.parse(readFileSync(file, "utf8"));
+        return typeof data.name === "string" && data.name ? data.name : null;
+    } catch {
+        return null;
+    }
+}
+
+function projectNameOf(rootDir: string): string {
+    const root = normalize(rootDir);
+    return (
+        matchIn(join(root, "pyproject.toml"), /^\s*name\s*=\s*["']([^"']+)["']/m) ||
+        matchIn(join(root, "setup.py"), /name\s*=\s*["']([^"']+)["']/) ||
+        matchIn(join(root, "setup.cfg"), /^\s*name\s*=\s*(.+)$/m) ||
+        jsonName(join(root, "package.json")) ||
+        matchIn(join(root, "pubspec.yaml"), /^name:\s*(\S+)/m) ||
+        basename(root) ||
+        "default"
+    );
+}
+
+async function indexCodeGraph(projectName: string, rootDir: string): Promise<IndexResult> {
+    return storeCodeGraph(projectName, await extractNodes(rootDir), projectNameOf(rootDir));
+}
+
+async function storeCodeGraph(projectName: string, nodes: CodeNode[], codeBase: string | undefined): Promise<IndexResult> {
+    if (!codeBase) throw new Error("code_graph index needs the code base's project name; update the PAM plugin");
+    if (codeBase !== projectName) {
+        throw new Error(`the code base is project "${codeBase}", not "${projectName}". Wrong project name? Check the code base or the project name.`);
+    }
     const collectionName = await ensureCodeCollection(projectName);
+
+    const markerId = codePointId(projectName, MARKER_NODE);
+    const [marker] = await client.retrieve(collectionName, { ids: [markerId], with_payload: true });
+    const stored = marker?.payload?.code_base;
+    if (stored && stored !== codeBase) {
+        throw new Error(`the code graph of "${projectName}" was built from code base "${stored}", not "${codeBase}". Wrong project name? Check the code base or the project name.`);
+    }
+    if (!stored) {
+        const [vector] = await embedTexts([codeBase], "document");
+        await client.upsert(collectionName, {
+            wait: true,
+            points: [{ id: markerId, vector, payload: { type: "codeGraphMarker", code_base: codeBase, timestamp: new Date().toISOString() } }]
+        });
+    }
 
     const { points: existing } = await client.scroll(collectionName, {
         filter: { must: [{ key: "project", match: { value: projectName } }] },
@@ -126,7 +208,7 @@ async function indexCodeGraph(projectName: string, rootDir: string): Promise<Ind
     const timestamp = new Date().toISOString();
     for (let i = 0; i < changed.length; i += EMBED_BATCH) {
         const batch = changed.slice(i, i + EMBED_BATCH);
-        const vectors = await embedTexts(batch.map(embedText));
+        const vectors = await embedTexts(batch.map(embedText), "document");
         const points = batch.map((node, j) => ({
             id: codePointId(projectName, node.node_id),
             vector: vectors[j],
@@ -157,8 +239,12 @@ async function hasCodeGraph(projectName: string): Promise<boolean> {
 
 async function codeGraphStats(projectName: string): Promise<{ indexed: boolean; nodes: number }> {
     if (!(await hasCodeGraph(projectName))) return { indexed: false, nodes: 0 };
-    const info = await client.getCollection(codeCollection(projectName));
-    return { indexed: true, nodes: Number(info.points_count ?? 0) };
+    const name = codeCollection(projectName);
+    const [info, markers] = await Promise.all([
+        client.getCollection(name),
+        client.retrieve(name, { ids: [codePointId(projectName, MARKER_NODE)], with_payload: false })
+    ]);
+    return { indexed: true, nodes: Number(info.points_count ?? 0) - markers.length };
 }
 
 function location(node: CodeNode): string {
@@ -169,7 +255,7 @@ function renderEdges(edges: CodeEdge[], arrow: string, nodes: Map<string, CodeNo
     const lines = edges.slice(0, max).map((e) => {
         const other = nodes.get(e.id);
         const name = other ? `${other.label} (${location(other)})` : e.id;
-        return `  ${arrow.replace("%", e.relation)} ${name}`;
+        return `${e.confidence === "INFERRED" ? "~ " : "  "}${arrow.replaceAll("%", e.relation)} ${name}`;
     });
     if (edges.length > max) lines.push(`  ... ${edges.length - max} more`);
     return lines;
@@ -177,30 +263,38 @@ function renderEdges(edges: CodeEdge[], arrow: string, nodes: Map<string, CodeNo
 
 const TRUST_HEADER =
     "Static code graph from a full tree-sitter parse of every source file in the repo. " +
-    "Edge lists are complete for statically resolvable calls and imports: <-calls- lines are all callers, -calls-> lines all callees. " +
-    "Answer from this directly; Read a file only to see code, and grep only for dynamic dispatch (reflection, string-keyed handlers).\n";
+    "Unmarked edges are exact and complete for statically resolvable calls and imports: <-calls- lines are all callers, -calls-> lines all callees. " +
+    "Edges marked ~ are inferred from a guessed receiver type. " +
+    "unresolved: lists call sites that match a repo symbol name but could not be bound to one definition; grep only for those and for dynamic dispatch. " +
+    "Answer from this directly; Read a file only to see code.\n";
 
-function renderCodeGraph(seeds: string[], nodes: Map<string, CodeNode>, exact: boolean): string {
-    const order = [...seeds, ...[...nodes.keys()].filter((id) => !seeds.includes(id))];
-    let out = exact ? TRUST_HEADER : TRUST_HEADER + "No symbol has exactly this name; * lines are the closest semantic matches.\n";
-    for (const id of order) {
-        const node = nodes.get(id);
-        if (!node) continue;
-        const seed = seeds.includes(id);
-        const max = seed ? MAX_SEED_EDGES_SHOWN : MAX_EDGES_SHOWN;
+function renderCodeGraph(seeds: string[], nodes: Map<string, CodeNode>, named: Set<string>, expand: Set<string> = new Set(seeds), offset: number = 0): string {
+    if (!seeds.length) return "No matching code nodes.";
+    const order = [...seeds, ...[...nodes.keys()].filter((id) => !seeds.includes(id))].filter((id) => nodes.has(id));
+    const semantic = seeds.some((id) => !named.has(id));
+    let out = TRUST_HEADER;
+    if (semantic) out += named.size
+        ? "= lines contain the name; * lines are the closest semantic matches.\n"
+        : "No symbol name contains this text; * lines are the closest semantic matches.\n";
+    for (let i = offset; i < order.length; i++) {
+        const node = nodes.get(order[i])!;
+        const seed = seeds.includes(node.node_id);
         const callers = node.in.filter((e) => e.relation === "calls").length;
-        const block = [
-            `${seed ? "*" : "-"} ${node.label}  ${location(node)}${seed ? `  (${callers} caller${callers === 1 ? "" : "s"})` : ""}`,
+        const head = `${seed ? (named.has(node.node_id) ? "=" : "*") : "-"} ${node.label}  ${location(node)}${seed ? `  (${callers} caller${callers === 1 ? "" : "s"})` : ""}`;
+        const max = seed ? MAX_SEED_EDGES_SHOWN : MAX_EDGES_SHOWN;
+        const block = (expand.has(node.node_id) ? [
+            head,
             ...renderEdges(node.out, "-%->", nodes, max),
-            ...renderEdges(node.in, "<-%-", nodes, max)
-        ].join("\n") + "\n";
-        if (out.length + block.length > MAX_OUTPUT_CHARS) {
-            out += `... output truncated at ${MAX_OUTPUT_CHARS} chars; narrow the query or lower depth\n`;
+            ...renderEdges(node.in, "<-%-", nodes, max),
+            ...(seed && node.unresolved?.length ? [`  unresolved: ${node.unresolved.join(", ")}`] : [])
+        ] : [head]).join("\n") + "\n";
+        if (i > offset && out.length + block.length > MAX_OUTPUT_CHARS) {
+            out += `... ${order.length - i} more nodes not shown; repeat the query with offset=${i}\n`;
             break;
         }
         out += block;
     }
-    return seeds.length ? out : "No matching code nodes.";
+    return out;
 }
 
 async function queryCodeGraph(
@@ -208,7 +302,8 @@ async function queryCodeGraph(
     query: string,
     depth: number = 1,
     limit: number = 5,
-    relation: string | null = null
+    relation: string | null = null,
+    offset: number = 0
 ): Promise<string> {
     if (!(await hasCodeGraph(projectName))) {
         return "No code graph for this project. Run code_graph with op=index first.";
@@ -216,29 +311,43 @@ async function queryCodeGraph(
     const collectionName = codeCollection(projectName);
     const projectFilter = { key: "project", match: { value: projectName } };
 
-    const [vector] = await embedTexts([query]);
-    const [byVector, byName] = await Promise.all([
-        client.query(collectionName, { query: vector, limit, filter: { must: [projectFilter] }, with_payload: true }),
-        client.scroll(collectionName, {
-            filter: { must: [projectFilter, { key: "metadata.label", match: { any: [query, `${query}()`, `.${query}()`] } }] },
-            limit,
-            with_payload: true,
-            with_vector: false
-        })
+    const byLabel = (match: { any: string[] } | { text: string }, n: number) => client.scroll(collectionName, {
+        filter: { must: [projectFilter, { key: "metadata.label", match }] },
+        limit: n,
+        with_payload: true,
+        with_vector: false
+    });
+    const [byExact, bySubstring] = await Promise.all([
+        byLabel({ any: [query, `${query}()`, `.${query}()`] }, limit),
+        /[\p{L}\p{N}]/u.test(query) ? byLabel({ text: query }, limit * NAME_SCAN_FACTOR) : Promise.resolve({ points: [] })
     ]);
+    const substringHits = bySubstring.points
+        .map((p) => p.payload?.metadata as CodeNode | undefined)
+        .filter((n): n is CodeNode => !!n)
+        .sort((a, b) => a.label.length - b.label.length);
 
     const nodes = new Map<string, CodeNode>();
     const seeds: string[] = [];
-    const exact = byName.points.length > 0;
-    for (const p of exact ? byName.points : byVector.points) {
-        const node = p.payload?.metadata as CodeNode | undefined;
-        if (!node || nodes.has(node.node_id)) continue;
-        nodes.set(node.node_id, node);
-        seeds.push(node.node_id);
+    const addSeeds = (found: Array<CodeNode | undefined>) => {
+        for (const node of found) {
+            if (seeds.length >= limit) return;
+            if (!node || nodes.has(node.node_id)) continue;
+            nodes.set(node.node_id, node);
+            seeds.push(node.node_id);
+        }
+    };
+    addSeeds([...byExact.points.map((p) => p.payload?.metadata as CodeNode | undefined), ...substringHits]);
+    const named = new Set(seeds);
+    if (seeds.length < limit) {
+        const [vector] = await embedTexts([query], "query");
+        const byVector = await client.query(collectionName, { query: vector, limit, filter: { must: [projectFilter] }, with_payload: true });
+        addSeeds(byVector.points.map((p) => p.payload?.metadata as CodeNode | undefined));
     }
 
     let frontier = [...seeds];
+    const expand = new Set(seeds);
     for (let d = 0; d < depth && frontier.length > 0 && nodes.size < MAX_QUERY_NODES; d++) {
+        for (const id of frontier) expand.add(id);
         const next = new Set<string>();
         for (const id of frontier) {
             const node = nodes.get(id)!;
@@ -262,12 +371,12 @@ async function queryCodeGraph(
         }
     }
 
-    return renderCodeGraph(seeds, nodes, exact);
+    return renderCodeGraph(seeds, nodes, named, expand, offset);
 }
 
 async function searchCodeNodes(projectName: string, query: string, limit: number = 3, queryVector?: number[]): Promise<Array<{ score: number; label: string; location: string }>> {
     if (!(await hasCodeGraph(projectName))) return [];
-    const vector = queryVector ?? (await embedTexts([query]))[0];
+    const vector = queryVector ?? (await embedTexts([query], "query"))[0];
     const { points } = await client.query(codeCollection(projectName), {
         query: vector,
         limit,
@@ -279,5 +388,5 @@ async function searchCodeNodes(projectName: string, query: string, limit: number
         .map((p) => ({ score: p.score, label: p.payload!.metadata.label, location: location(p.payload!.metadata) }));
 }
 
-export { parseGraph, renderCodeGraph, indexCodeGraph, queryCodeGraph, codeGraphStats, searchCodeNodes };
+export { parseGraph, renderCodeGraph, indexCodeGraph, extractNodes, projectNameOf, checkNodes, storeCodeGraph, queryCodeGraph, codeGraphStats, searchCodeNodes };
 export type { CodeNode };

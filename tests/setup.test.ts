@@ -10,7 +10,6 @@ const hookDest = path.join(home, '.claude', 'hooks', 'pam-inject.cjs').replace(/
 const hooksJson = JSON.parse(fs.readFileSync(path.resolve('hooks', 'hooks.json'), 'utf8')).hooks as Record<string, any[]>;
 
 let setup: typeof import('../src/setup.js');
-let init: typeof import('../src/init.js');
 
 const readSettings = () => JSON.parse(fs.readFileSync(settingsFile, 'utf8'));
 
@@ -19,7 +18,6 @@ beforeAll(async () => {
     process.env.USERPROFILE = home;
     jest.spyOn(os, 'homedir').mockReturnValue(home);
     setup = await import('../src/setup.js');
-    init = await import('../src/init.js');
 });
 
 afterAll(() => {
@@ -36,29 +34,30 @@ describe('parseArgs', () => {
         expect(setup.parseArgs(['--modify'])).toEqual({ modify: true });
     });
 
-    it('accepts --prest-url with a value', () => {
-        expect(setup.parseArgs(['--prest-url', 'https://p.example', '--yes'])).toEqual({ 'prest-url': 'https://p.example', yes: true });
+    it('accepts --pam-server-url with a value', () => {
+        expect(setup.parseArgs(['--pam-server-url', 'https://p.example', '--yes'])).toEqual({ 'pam-server-url': 'https://p.example', yes: true });
     });
 
-    it('rejects --prest-url without a value', () => {
-        expect(() => setup.parseArgs(['--prest-url'])).toThrow('Unknown or incomplete option');
+    it('rejects --pam-server-url without a value', () => {
+        expect(() => setup.parseArgs(['--pam-server-url'])).toThrow('Unknown or incomplete option');
     });
 
     it('rejects removed and unknown options', () => {
         expect(() => setup.parseArgs(['--mode', 'mcp'])).toThrow('Unknown or incomplete option');
+        expect(() => setup.parseArgs(['--prest-url', 'https://p.example'])).toThrow('Unknown or incomplete option');
         expect(() => setup.parseArgs(['--nope'])).toThrow('Unknown or incomplete option');
     });
 });
 
 describe('pick', () => {
-    const options = ['local', 'cloud'];
+    const options = ['local', 'pam-server'];
 
     it('accepts a menu number', () => {
-        expect(setup.pick('2', options)).toBe('cloud');
+        expect(setup.pick('2', options)).toBe('pam-server');
     });
 
     it('rejects names, out-of-range and non-integer numbers', () => {
-        expect(setup.pick('cloud', options)).toBeUndefined();
+        expect(setup.pick('pam-server', options)).toBeUndefined();
         expect(setup.pick('0', options)).toBeUndefined();
         expect(setup.pick('3', options)).toBeUndefined();
         expect(setup.pick('1.5', options)).toBeUndefined();
@@ -86,16 +85,5 @@ describe('mergeSettings', () => {
         const before = readSettings();
         setup.mergeSettings();
         expect(readSettings()).toEqual(before);
-    });
-});
-
-describe('qdrantPort', () => {
-    it.each([
-        ['http://qdrant.lan', 80],
-        ['https://abc.cloud.qdrant.io', 443],
-        ['http://localhost:6333', 6333],
-        ['https://host.example:6333', 6333]
-    ])('%s -> %i', (url, port) => {
-        expect(init.qdrantPort(url as string)).toBe(port);
     });
 });

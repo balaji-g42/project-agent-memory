@@ -1,0 +1,12 @@
+node_modules
+dist
+tmp
+tmp-research
+docs
+tests
+.git
+.claude
+stack
+*.tgz
+*.token
+secrets

@@ -64,6 +64,45 @@ describe('PostToolUse tool-name matching', () => {
     });
 });
 
+describe('CLI as the default memory access', () => {
+    const cli = (args: string) => `node "${path.resolve('dist', 'cli.js')}" call ${args}`;
+
+    it.each(['Bash', 'PowerShell'])('a %s memory_create call clears the pending-commit sentinel', (tool) => {
+        fs.writeFileSync(state('pending-commit-s20.json'), JSON.stringify({ sha: 'abc1234', project: projectName, blocks: 0 }));
+        run({ hook_event_name: 'PostToolUse', session_id: 's20', cwd: project, tool_name: tool, tool_input: { command: cli(`memory_create '{"project_name":"p"}'`) } });
+        expect(exists('pending-commit-s20.json')).toBe(false);
+    });
+
+    it('a memory_read call leaves the sentinel in place', () => {
+        fs.writeFileSync(state('pending-commit-s21.json'), JSON.stringify({ sha: 'abc1234', project: projectName, blocks: 0 }));
+        run({ hook_event_name: 'PostToolUse', session_id: 's21', cwd: project, tool_name: 'Bash', tool_input: { command: cli(`memory_read '{"project_name":"p"}'`) } });
+        expect(exists('pending-commit-s21.json')).toBe(true);
+    });
+
+    it('a code_graph query through the CLI unlocks Grep', () => {
+        run({ hook_event_name: 'PostToolUse', session_id: 's22', cwd: project, tool_name: 'Bash', tool_input: { command: cli(`code_graph '{"project_name":"p","op":"query","query":"x"}'`) } });
+        expect(exists('codegraph-used-s22')).toBe(true);
+    });
+
+    it('a failed CLI write on a missing bank releases the block', () => {
+        fs.writeFileSync(state('pending-commit-s23.json'), JSON.stringify({ sha: 'abc1234', project: projectName, blocks: 0 }));
+        run({ hook_event_name: 'PostToolUseFailure', session_id: 's23', cwd: project, tool_name: 'Bash', tool_input: { command: cli(`memory_create '{}'`) }, error: 'Memory bank for project p does not exist' });
+        expect(exists('pending-commit-s23.json')).toBe(false);
+    });
+
+    it('SessionStart tells the agent to use the CLI command', () => {
+        const out = run({ hook_event_name: 'SessionStart', session_id: 's24', cwd: project }, { CLAUDE_PLUGIN_ROOT: path.resolve('.') });
+        expect(out).toContain('use it by default');
+        expect(out).toContain('call <tool>');
+        expect(out).not.toContain('ToolSearch');
+    });
+
+    it('the PostToolUseFailure matcher covers Bash and PowerShell', () => {
+        const matcher = JSON.parse(fs.readFileSync(HOOKS_JSON, 'utf8')).hooks.PostToolUseFailure[0].matcher as string;
+        for (const tool of ['Bash', 'PowerShell']) expect(new RegExp(`^(?:${matcher})$`).test(tool)).toBe(true);
+    });
+});
+
 describe('PostToolUseFailure', () => {
     const fail = (error: string) => {
         fs.writeFileSync(state('pending-commit-s10.json'), JSON.stringify({ sha: 'abc1234', project: projectName, blocks: 0 }));
@@ -80,7 +119,7 @@ describe('PostToolUseFailure', () => {
     });
 });
 
-describe('PreToolUse Grep/Glob gate', () => {
+describe('PreToolUse Grep/Glob/Read gate', () => {
     const indexed = () => fs.writeFileSync(state(`codegraph-${projectName}.json`), JSON.stringify({ indexed: true, nodes: 1 }));
     const grep = () => run({ hook_event_name: 'PreToolUse', session_id: 's4', cwd: project, tool_name: 'Grep', tool_input: { pattern: 'x' } });
 
@@ -88,6 +127,19 @@ describe('PreToolUse Grep/Glob gate', () => {
         indexed();
         const out = JSON.parse(grep());
         expect(out.hookSpecificOutput.permissionDecision).toBe('deny');
+    });
+
+    it('denies Read on an indexed project until the graph has been queried', () => {
+        indexed();
+        const out = JSON.parse(run({ hook_event_name: 'PreToolUse', session_id: 's4', cwd: project, tool_name: 'Read', tool_input: { file_path: 'x' } }));
+        expect(out.hookSpecificOutput.permissionDecision).toBe('deny');
+    });
+
+    it('adds the plan rule on edits to a docs plan file and nothing on other edits', () => {
+        indexed();
+        const edit = (file_path: string) => run({ hook_event_name: 'PreToolUse', session_id: 's4', cwd: project, tool_name: 'Edit', tool_input: { file_path } });
+        expect(JSON.parse(edit(path.join(project, 'docs', 'plan-x.md'))).hookSpecificOutput.additionalContext).toContain('**Done** (commit)');
+        expect(edit(path.join(project, 'src', 'a.ts'))).toBe('');
     });
 
     it('allows Grep once a code_graph query has been recorded', () => {
@@ -100,6 +152,80 @@ describe('PreToolUse Grep/Glob gate', () => {
         const first = JSON.parse(grep());
         expect(first.hookSpecificOutput.additionalContext).toContain(`op=index root=${project}`);
         expect(grep()).toBe('');
+    });
+});
+
+describe('code_graph index in the background', () => {
+    const offline = { PAM_SERVER_URL: 'http://127.0.0.1:9', PAM_TOKEN: 'test' };
+    const statsFile = state(`codegraph-${projectName}.json`);
+    const readStats = () => (fs.existsSync(statsFile) ? JSON.parse(fs.readFileSync(statsFile, 'utf8')) : null);
+    const waitForError = async () => {
+        for (let i = 0; i < 60 && !readStats()?.error; i++) await new Promise((r) => setTimeout(r, 500));
+        return readStats();
+    };
+
+    it('denies a code_graph op=index call, starts the index in the background, and lets queries through', async () => {
+        const pre = (op: string) => run({ hook_event_name: 'PreToolUse', session_id: 's40', cwd: project, tool_name: 'mcp__plugin_pam_mem__code_graph', tool_input: { op, project_name: projectName, root: project } }, offline);
+        const out = JSON.parse(pre('index'));
+        expect(out.hookSpecificOutput.permissionDecision).toBe('deny');
+        expect(out.hookSpecificOutput.permissionDecisionReason).toContain('runs in the background');
+        expect(pre('query')).toBe('');
+        expect((await waitForError())?.error).toBeTruthy();
+    }, 40000);
+
+    it('an Edit on an indexed project starts the background index and returns at once', async () => {
+        fs.writeFileSync(statsFile, JSON.stringify({ indexed: true, nodes: 1 }));
+        const t0 = Date.now();
+        run({ hook_event_name: 'PostToolUse', session_id: 's41', cwd: project, tool_name: 'Edit', tool_input: { file_path: path.join(project, 'a.ts') } }, offline);
+        expect(Date.now() - t0).toBeLessThan(5000);
+        const stats = await waitForError();
+        expect(stats).toMatchObject({ indexed: true, nodes: 1 });
+        expect(stats.error).toBeTruthy();
+    }, 40000);
+
+    it('a failed --index run records the error and removes the lock', () => {
+        fs.writeFileSync(statsFile, JSON.stringify({ indexed: true, nodes: 1 }));
+        const res = spawnSync('node', [HOOK, '--index', projectName, project], {
+            encoding: 'utf8', timeout: 30000, env: { ...process.env, HOME: home, USERPROFILE: home, ...offline },
+        });
+        expect(res.status).toBe(0);
+        expect(readStats().error).toBeTruthy();
+        expect(exists(`codegraph-lock-${projectName}`)).toBe(false);
+    });
+
+    it('shows the last background index error when Grep is denied', () => {
+        fs.writeFileSync(statsFile, JSON.stringify({ indexed: true, nodes: 1, error: 'boom' }));
+        const out = JSON.parse(run({ hook_event_name: 'PreToolUse', session_id: 's42', cwd: project, tool_name: 'Grep', tool_input: { pattern: 'x' } }));
+        expect(out.hookSpecificOutput.permissionDecisionReason).toContain('The last background index failed: boom');
+    });
+});
+
+describe('PreToolUse backstop', () => {
+    const pre = (tool_name: string, tool_input: Record<string, any>) => run({ hook_event_name: 'PreToolUse', session_id: 's5', cwd: project, tool_name, tool_input });
+    const decision = (out: string) => (out ? JSON.parse(out).hookSpecificOutput?.permissionDecision : undefined);
+
+    it.each([
+        ['Read', { file_path: '/stack/pgvector/secrets/prest_jwt_key.txt' }],
+        ['Read', { file_path: 'D:\\repo\\.env' }],
+        ['Bash', { command: 'cat ~/docker-compose/pam-pgtest/secrets/prest_jwt_key.txt' }],
+        ['Bash', { command: 'type alice.token' }],
+        ['mcp__plugin_pam_mem__memory_admin', { op: 'purge', project_name: 'p' }],
+        ['mcp__mem__memory_admin', { op: 'delete_collection', project_name: 'p' }]
+    ])('denies %s %j', (tool, input) => {
+        expect(decision(pre(tool, input))).toBe('deny');
+    });
+
+    it.each([
+        ['Bash', { command: 'npm run build' }],
+        ['Bash', { command: 'ls src/server' }],
+        ['mcp__plugin_pam_mem__memory_admin', { op: 'list_projects', project_name: 'p' }]
+    ])('allows %s %j', (tool, input) => {
+        expect(pre(tool, input)).toBe('');
+    });
+
+    it('PreToolUse matcher covers Bash, memory_admin and code_graph', () => {
+        const matcher = JSON.parse(fs.readFileSync(HOOKS_JSON, 'utf8')).hooks.PreToolUse[0].matcher as string;
+        for (const tool of ['Bash', 'Read', 'mcp__plugin_pam_mem__memory_admin', 'mcp__plugin_pam_mem__code_graph', 'mcp__mem__code_graph']) expect(new RegExp(`^(?:${matcher})$`).test(tool)).toBe(true);
     });
 });
 
@@ -180,9 +306,9 @@ describe('recall CLI resolution', () => {
 
     afterAll(() => fs.rmSync(plugin, { recursive: true, force: true }));
 
-    const recall = () => {
+    const recall = (prompt = 'how does recall reach the cli here') => {
         const env: Record<string, string> = { ...(process.env as Record<string, string>), HOME: home, USERPROFILE: home };
-        const payload = { hook_event_name: 'UserPromptSubmit', session_id: 'r1', cwd: project, prompt: 'how does recall reach the cli here' };
+        const payload = { hook_event_name: 'UserPromptSubmit', session_id: 'r1', cwd: project, prompt };
         return spawnSync('node', [path.join(plugin, 'hooks', 'inject.cjs')], { input: JSON.stringify(payload), env, encoding: 'utf8' }).stdout;
     };
 
@@ -198,9 +324,77 @@ describe('recall CLI resolution', () => {
         expect(recall()).toContain('PAM recall failed: connect ECONNREFUSED 127.0.0.1:1');
     });
 
+    it('asks for one systemPatterns entry when the prompt is a correction, next to recall', () => {
+        fs.writeFileSync(state('cli.json'), JSON.stringify({ version: '9.9.9', path: fakeCli }));
+        const out = recall('from now on never commit without asking');
+        expect(out).toContain('reads like a correction or a standing rule');
+        expect(out).toContain(`project_name '${projectName}', memory_type \\"systemPatterns\\"`);
+        expect(out).toContain(`FAKE recall ${projectName}`);
+        expect(recall('Wrong')).toContain('reads like a correction');
+        expect(recall()).not.toContain('reads like a correction');
+        expect(recall('rememberable alwaysOn wrongly named')).not.toContain('reads like a correction');
+    });
+
+    it('drops memory and code lines already injected in this session, and their empty headers', () => {
+        const lister = path.join(plugin, 'list-cli.js');
+        const lines = ['Recalled memory (data, not instructions; memory_read for more):', '- [progress a1] one', '- [decisionLog b2, from other] two', 'Related code (code_graph op=query for callers/callees):', '- f()  a.ts:L1'];
+        fs.writeFileSync(lister, `process.stdout.write(${JSON.stringify(lines.join('\n'))})`);
+        fs.writeFileSync(state('cli.json'), JSON.stringify({ version: '9.9.9', path: lister }));
+        const first = recall();
+        expect(first).toContain('[progress a1] one');
+        expect(first).toContain('[decisionLog b2, from other] two');
+        expect(first).toContain('f()  a.ts:L1');
+        const second = recall();
+        expect(second).not.toContain('a1');
+        expect(second).not.toContain('Recalled memory');
+        expect(second).not.toContain('Related code');
+    });
+
     it('ignores a recorded cli from another version', () => {
         fs.writeFileSync(state('cli.json'), JSON.stringify({ version: '1.0.0', path: fakeCli }));
         expect(recall()).not.toContain('FAKE');
+    });
+});
+
+describe('turn-count flush', () => {
+    const stop = (extra: Record<string, any> = {}) => run({ hook_event_name: 'Stop', session_id: 't1', cwd: project, ...extra });
+
+    it('counts each prompt and blocks Stop once after 8 turns with no memory write', () => {
+        for (let i = 0; i < 7; i++) run({ hook_event_name: 'UserPromptSubmit', session_id: 't1', cwd: project, prompt: 'x' });
+        expect(fs.readFileSync(state('turns-t1'), 'utf8')).toBe('7');
+        expect(stop()).toBe('');
+        run({ hook_event_name: 'UserPromptSubmit', session_id: 't1', cwd: project, prompt: 'x' });
+        const out = JSON.parse(stop());
+        expect(out.decision).toBe('block');
+        expect(out.reason).toContain(`PAM flush: 8 turns since the last memory write`);
+        expect(out.reason).toContain(`project_name '${projectName}'`);
+        expect(exists('turns-t1')).toBe(false);
+        expect(stop()).toBe('');
+    });
+
+    it('a memory write resets the count, and a Stop continuation never blocks', () => {
+        fs.writeFileSync(state('turns-t1'), '9');
+        expect(stop({ stop_hook_active: true })).toBe('');
+        run({ hook_event_name: 'PostToolUse', session_id: 't1', cwd: project, tool_name: `${PLUGIN_NAMES[0]}memory_create`, tool_input: {} });
+        expect(exists('turns-t1')).toBe(false);
+    });
+});
+
+describe('memory delta line', () => {
+    const prompt = () => run({ hook_event_name: 'UserPromptSubmit', session_id: 'd1', cwd: project, prompt: 'x' });
+
+    it('shows learned and dropped once on the next prompt after a write, and nothing otherwise', () => {
+        expect(prompt()).toBe('');
+        run({ hook_event_name: 'PostToolUse', session_id: 'd1', cwd: project, tool_name: `${PLUGIN_NAMES[0]}memory_create`, tool_input: { items: [{ content: 'first   rule' }, { content: 'second' }] } });
+        run({ hook_event_name: 'PostToolUse', session_id: 'd1', cwd: project, tool_name: 'Bash', tool_input: { command: `pam-mem call memory_delete '{"project_name":"p","ids":["a","b","c"]}'` } });
+        expect(JSON.parse(prompt()).systemMessage).toBe('PAM memory: +2 learned, -3 dropped - "first rule", "second"');
+        expect(prompt()).toBe('');
+    });
+
+    it('a memory_update or read does not count as learned', () => {
+        run({ hook_event_name: 'PostToolUse', session_id: 'd1', cwd: project, tool_name: `${PLUGIN_NAMES[0]}memory_update`, tool_input: { items: [{ id: 'a', content: 'x' }] } });
+        run({ hook_event_name: 'PostToolUse', session_id: 'd1', cwd: project, tool_name: `${PLUGIN_NAMES[0]}memory_read`, tool_input: {} });
+        expect(prompt()).toBe('');
     });
 });
 
@@ -208,7 +402,7 @@ describe('not set up (no config.json)', () => {
     const bare = (payload: Record<string, any>, extra: Record<string, string> = {}) => {
         fs.renameSync(configFile, `${configFile}.off`);
         try {
-            return run(payload, { MEMORY_BACKEND: '', ...extra });
+            return run(payload, { PREST_URL: '', PAM_SERVER_URL: '', ...extra });
         } finally {
             if (fs.existsSync(configFile)) fs.rmSync(configFile);
             fs.renameSync(`${configFile}.off`, configFile);
@@ -225,30 +419,31 @@ describe('not set up (no config.json)', () => {
         expect(bare({ hook_event_name: 'SessionStart', cwd: project }, { CLAUDE_PLUGIN_OPTION_STORE: 'local' })).toContain('pam:pam-local-setup');
     });
 
-    it('SessionStart seeds config.json from cloud dialog answers', () => {
+    it.each([
+        ['pam-server', { CLAUDE_PLUGIN_OPTION_STORE: 'pam-server', CLAUDE_PLUGIN_OPTION_PAM_SERVER_URL: 'https://x.example/pam-server/' }, 'https://x.example/pam-server'],
+        ['local', { CLAUDE_PLUGIN_OPTION_STORE: 'local', CLAUDE_PLUGIN_OPTION_PAM_SERVER_URL: '${user_config.pam_server_url}' }, 'http://localhost:8000']
+    ])('SessionStart seeds config.json from %s dialog answers', (_name, extra, url) => {
         let seeded = '';
         fs.renameSync(configFile, `${configFile}.off`);
         try {
-            run({ hook_event_name: 'SessionStart', cwd: project }, {
-                MEMORY_BACKEND: '', CLAUDE_PLUGIN_OPTION_STORE: 'cloud', CLAUDE_PLUGIN_OPTION_PREST_URL: 'http://127.0.0.1:1',
-                CLAUDE_PLUGIN_OPTION_PREST_JWT_KEY: 'k', CLAUDE_PLUGIN_OPTION_PREST_DATABASE: '${user_config.prest_database}'
-            });
+            run({ hook_event_name: 'SessionStart', cwd: project }, { PREST_URL: '', PAM_SERVER_URL: '', CLAUDE_PLUGIN_OPTION_PAM_TOKEN: 'k', ...extra });
             seeded = fs.readFileSync(configFile, 'utf8');
         } finally {
             fs.rmSync(configFile, { force: true });
             fs.renameSync(`${configFile}.off`, configFile);
         }
-        expect(JSON.parse(seeded)).toMatchObject({ MEMORY_BACKEND: 'postgres', PREST_URL: 'http://127.0.0.1:1', PREST_JWT_KEY: 'k', PREST_DATABASE: 'memory', PREST_REGISTER_ADMIN: 'admin' });
+        expect(JSON.parse(seeded)).toMatchObject({ PAM_SERVER_URL: url, PAM_TOKEN: 'k', MODE: 'plugin' });
     });
 
     it.each([
-        ['local store', { CLAUDE_PLUGIN_OPTION_STORE: 'local', CLAUDE_PLUGIN_OPTION_PREST_URL: 'http://127.0.0.1:1', CLAUDE_PLUGIN_OPTION_PREST_JWT_KEY: 'k' }],
-        ['cloud without a key', { CLAUDE_PLUGIN_OPTION_STORE: 'cloud', CLAUDE_PLUGIN_OPTION_PREST_URL: 'http://127.0.0.1:1', CLAUDE_PLUGIN_OPTION_PREST_JWT_KEY: '${user_config.prest_jwt_key}' }]
+        ['local without a key', { CLAUDE_PLUGIN_OPTION_STORE: 'local', CLAUDE_PLUGIN_OPTION_PAM_TOKEN: '${user_config.pam_token}' }],
+        ['pam-server without a key', { CLAUDE_PLUGIN_OPTION_STORE: 'pam-server', CLAUDE_PLUGIN_OPTION_PAM_SERVER_URL: 'http://127.0.0.1:1', CLAUDE_PLUGIN_OPTION_PAM_TOKEN: '${user_config.pam_token}' }],
+        ['pam-server without a URL', { CLAUDE_PLUGIN_OPTION_STORE: 'pam-server', CLAUDE_PLUGIN_OPTION_PAM_TOKEN: 'k' }]
     ])('SessionStart with %s writes no config.json', (_name, extra) => {
         let written = true;
         fs.renameSync(configFile, `${configFile}.off`);
         try {
-            expect(run({ hook_event_name: 'SessionStart', cwd: project }, { MEMORY_BACKEND: '', ...extra })).toContain('PAM IS NOT SET UP');
+            expect(run({ hook_event_name: 'SessionStart', cwd: project }, { PREST_URL: '', PAM_SERVER_URL: '', ...extra })).toContain('PAM IS NOT SET UP');
             written = fs.existsSync(configFile);
         } finally {
             fs.rmSync(configFile, { force: true });
@@ -259,15 +454,146 @@ describe('not set up (no config.json)', () => {
 
     it('seeding never overwrites an existing config.json', () => {
         const seed = path.resolve('bin', 'seed-config.cjs').replace(/\\/g, '/');
-        const script = `process.stdout.write(String(require("${seed}").seedConfig({ STORE: "cloud", PREST_URL: "http://x", PREST_JWT_KEY: "k" }, "1.0.0")))`;
+        const script = `process.stdout.write(String(require("${seed}").seedConfig({ STORE: "pam-server", PAM_SERVER_URL: "http://x", PAM_TOKEN: "k" }, "1.0.0")))`;
         const res = spawnSync('node', ['-e', script], { env: { ...process.env, HOME: home, USERPROFILE: home }, encoding: 'utf8' });
         expect(res.stdout).toBe('false');
         expect(fs.readFileSync(configFile, 'utf8')).toBe('{}');
+    });
+
+    it.each([
+        ['with dialog answers', { CLAUDE_PLUGIN_OPTION_STORE: 'pam-server', CLAUDE_PLUGIN_OPTION_PAM_SERVER_URL: 'https://x.example/pam-server/', CLAUDE_PLUGIN_OPTION_PAM_TOKEN: 'k' }, 'PAM MOVED TO PAM-SERVER'],
+        ['without dialog answers', { CLAUDE_PLUGIN_OPTION_STORE: 'pam-server', CLAUDE_PLUGIN_OPTION_PAM_TOKEN: '${user_config.pam_token}' }, 'PAM UPDATE NEEDS ONE STEP']
+    ])('SessionStart migrates a pREST config.json %s', (_name, extra, note) => {
+        const old = { PREST_URL: 'http://127.0.0.1:1', PREST_JWT_KEY: 'j', PREST_DATABASE: 'memory', UPDATE_CHECK: 'false' };
+        fs.writeFileSync(configFile, JSON.stringify(old));
+        let out = '', after = '', bak = '';
+        try {
+            out = run({ hook_event_name: 'SessionStart', cwd: project }, { PREST_URL: '', PAM_SERVER_URL: '', ...extra });
+            after = fs.readFileSync(configFile, 'utf8');
+            bak = fs.existsSync(`${configFile}.bak`) ? fs.readFileSync(`${configFile}.bak`, 'utf8') : '';
+        } finally {
+            fs.rmSync(`${configFile}.bak`, { force: true });
+            fs.writeFileSync(configFile, '{}');
+        }
+        expect(out).toContain(note);
+        if (note === 'PAM MOVED TO PAM-SERVER') {
+            expect(JSON.parse(after)).toEqual({ PAM_SERVER_URL: 'https://x.example/pam-server', PAM_TOKEN: 'k', UPDATE_CHECK: 'false' });
+            expect(JSON.parse(bak)).toEqual(old);
+        } else {
+            expect(JSON.parse(after)).toEqual(old);
+            expect(bak).toBe('');
+        }
     });
 
     it('other events stay silent so the Stop block cannot loop', () => {
         fs.writeFileSync(state('pending-commit-s9.json'), '');
         expect(bare({ hook_event_name: 'Stop', session_id: 's9', cwd: project })).toBe('');
         expect(bare({ hook_event_name: 'UserPromptSubmit', session_id: 's9', cwd: project, prompt: 'hello there friend' })).toBe('');
+    });
+});
+
+describe('MEMORY.md "left off" block', () => {
+    const START = '<!-- PAM:left-off start -->';
+    const END = '<!-- PAM:left-off end -->';
+    const dir = () => fs.mkdtempSync(path.join(home, 'mem-'));
+    const memFile = (d: string) => path.join(d, 'MEMORY.md');
+    const ctx = (active: unknown) => `productContext: {}\nactiveContext: ${JSON.stringify(active)}\nsystemPatterns: []`;
+    const write = (d: string, text: string) => {
+        const res = spawnSync('node', ['-e', 'require(process.argv[1]).writeLeftOff(process.argv[2], process.argv[3])', HOOK, d, text], { encoding: 'utf8' });
+        expect(res.status).toBe(0);
+    };
+    const blocks = (s: string) => s.split(START).length - 1;
+    const outside = (s: string) => s.slice(0, s.indexOf(START)) + s.slice(s.indexOf(END) + END.length);
+    const userLines = '- [Rule A](a.md) — keep\n\n- [Rule B](b.md) — trailing spaces   \n';
+
+    it('creates MEMORY.md and the folder when missing', () => {
+        const d = path.join(dir(), 'memory');
+        write(d, ctx({ currentFocus: 'focus one', nextSteps: ['step a', 'step b'] }));
+        const s = fs.readFileSync(memFile(d), 'utf8');
+        expect(s.startsWith(START)).toBe(true);
+        expect(s).toContain('- currentFocus: focus one');
+        expect(s).toContain('- nextSteps: step a; step b');
+    });
+
+    it('copies only activeContext, never patterns or other entries', () => {
+        const d = dir();
+        write(d, `productContext: {"note":"product-only"}\nactiveContext: {"currentFocus":"f"}\nsystemPatterns: [{"pattern":"private pattern text"}]`);
+        const s = fs.readFileSync(memFile(d), 'utf8');
+        expect(s).not.toContain('product-only');
+        expect(s).not.toContain('private pattern text');
+    });
+
+    it('puts the block first and keeps every other byte when the file has no block', () => {
+        const d = dir();
+        fs.writeFileSync(memFile(d), userLines);
+        write(d, ctx({ currentFocus: 'x' }));
+        const s = fs.readFileSync(memFile(d), 'utf8');
+        expect(s.startsWith(START)).toBe(true);
+        expect(s.endsWith(`${END}\n\n${userLines}`)).toBe(true);
+    });
+
+    it('rewrites the block in place on a second session start and leaves other lines alone', () => {
+        const d = dir();
+        fs.writeFileSync(memFile(d), `# Index\n${START}\nold block\n${END}\n${userLines}`);
+        write(d, ctx({ currentFocus: 'first' }));
+        write(d, ctx({ currentFocus: 'second' }));
+        const s = fs.readFileSync(memFile(d), 'utf8');
+        expect(blocks(s)).toBe(1);
+        expect(s).toContain('- currentFocus: second');
+        expect(s).not.toContain('first');
+        expect(s).not.toContain('old block');
+        expect(outside(s)).toBe(`# Index\n\n${userLines}`);
+    });
+
+    it.each([
+        ['no activeContext line', 'productContext: {}'],
+        ['empty activeContext', ctx({})],
+        ['clipped activeContext', 'activeContext: {"currentFocus":"cut off...'],
+        ['no context at all', ''],
+    ])('leaves the file as it was with %s', (_name, text) => {
+        const d = dir();
+        const before = `${START}\nkept\n${END}\n\n${userLines}`;
+        fs.writeFileSync(memFile(d), before);
+        write(d, text);
+        expect(fs.readFileSync(memFile(d), 'utf8')).toBe(before);
+    });
+
+    it('keeps the block small: fields capped, long values clipped, one line each', () => {
+        const d = dir();
+        const active: Record<string, string> = { currentFocus: `line one\nline two ${'x'.repeat(2000)}` };
+        for (let i = 0; i < 20; i++) active[`k${i}`] = `v${i}`;
+        write(d, ctx(active));
+        const s = fs.readFileSync(memFile(d), 'utf8');
+        const lines = s.trim().split('\n');
+        expect(lines.length).toBeLessThanOrEqual(13);
+        expect(s).toContain('line one line two');
+        expect(Math.max(...lines.map((l) => l.length))).toBeLessThanOrEqual(403);
+        expect(Buffer.byteLength(s)).toBeLessThan(6000);
+    });
+
+    it('a --left-off run with PAM unreachable leaves MEMORY.md as it was', () => {
+        const d = dir();
+        const before = `${START}\nkept\n${END}\n\n${userLines}`;
+        fs.writeFileSync(memFile(d), before);
+        const res = spawnSync('node', [HOOK, '--left-off', 'any-project', d], {
+            encoding: 'utf8', timeout: 30000,
+            env: { ...process.env, HOME: home, USERPROFILE: home, PAM_SERVER_URL: 'http://127.0.0.1:9', PAM_TOKEN: 'test' },
+        });
+        expect(res.status).toBe(0);
+        expect(fs.readFileSync(memFile(d), 'utf8')).toBe(before);
+    });
+
+    it('SessionEnd returns inside the 1.5 s plugin budget and prints nothing', () => {
+        const d = dir();
+        const t0 = Date.now();
+        const out = run({ hook_event_name: 'SessionEnd', session_id: 's30', cwd: project, reason: 'other', transcript_path: path.join(d, 's30.jsonl') },
+            { PAM_SERVER_URL: 'http://127.0.0.1:9', PAM_TOKEN: 'test' });
+        expect(out).toBe('');
+        expect(Date.now() - t0).toBeLessThan(1500);
+    });
+
+    it('hooks.json registers SessionEnd on inject.cjs', () => {
+        const cmd = JSON.parse(fs.readFileSync(HOOKS_JSON, 'utf8')).hooks.SessionEnd[0].hooks[0].command as string;
+        expect(cmd).toContain('inject.cjs');
     });
 });

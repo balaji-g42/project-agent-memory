@@ -8,14 +8,10 @@ import type {
     LinkDirection
 } from "../types.js";
 
-import { getEmbeddingProvider } from "../embeddings.js";
-import { MAX_TEXT_LENGTH_FOR_EMBEDDING } from "../constants.js";
+import { getEmbeddingProvider, embedTexts, withTask, type EmbedKind } from "../embeddings.js";
+import { MAX_TEXT_LENGTH_FOR_EMBEDDING, MAX_ENTRY_LENGTH, tuning } from "../constants.js";
 import config from "../config.js";
 import {
-    DEFAULT_HEAT,
-    HIVE_DEFAULT_LIMIT,
-    HIVE_MAX_LIMIT,
-    MAX_HIVE_PROJECTS,
     SESSION_ID,
     SETTINGS_TYPE,
     archiveName,
@@ -24,20 +20,23 @@ import {
 } from "../hiveConstants.js";
 import {
     archiveDeleted,
-    archiveSuperseded,
     bankExists,
     casFilter,
     conflictMessage,
     foreignFilter,
     isVisibleToForeign,
-    looksSecret,
+    assertNoSecret,
+    assertNoBulkShrink,
+    stripPrivate,
     projectVisibility,
+    scrollAll,
     snapshotOf,
     versionOf,
     visibilityFromFlag,
     type Visibility
 } from "../hive.js";
-import { USER_ID, withChain } from "../identity.js";
+import { currentUser, withChain } from "../identity.js";
+import { route } from "../router.js";
 
 interface ReadFilters {
     author?: string;
@@ -48,8 +47,22 @@ function authorClauses(author?: string): any[] {
     return author ? [{ key: "written_by_user", match: { value: author } }] : [];
 }
 
-function sinceOnly<T extends { timestamp: string }>(rows: T[], since?: string): T[] {
-    return since ? rows.filter(row => String(row.timestamp) >= since) : rows;
+function sinceClauses(since?: string): any[] {
+    return since ? [{ key: "timestamp", range: { gte: since } }] : [];
+}
+
+function expiredClause(): any {
+    return { key: "metadata.expires_at", range: { lte: new Date().toISOString() } };
+}
+
+function checkWrite(content: string | undefined, metadata: Record<string, any> | undefined): void {
+    if (content !== undefined && content.length > MAX_ENTRY_LENGTH) {
+        throw new Error(`Content is ${content.length} characters; the limit is ${MAX_ENTRY_LENGTH}. Split it into smaller entries.`);
+    }
+    const expires = metadata?.expires_at;
+    if (expires !== undefined && (typeof expires !== "string" || Number.isNaN(Date.parse(expires)))) {
+        throw new Error("metadata.expires_at must be an ISO timestamp, e.g. 2026-12-31T00:00:00.000Z");
+    }
 }
 
 /**
@@ -57,7 +70,8 @@ function sinceOnly<T extends { timestamp: string }>(rows: T[], since?: string): 
  * @param texts - Array of texts to embed
  * @returns Array of embeddings
  */
-async function getCachedEmbeddings(texts: string[]): Promise<number[][]> {
+async function getCachedEmbeddings(rawTexts: string[], kind: EmbedKind): Promise<number[][]> {
+    const texts = withTask(rawTexts, kind);
     const provider = getEmbeddingProvider();
     const results: number[][] = [];
     const uncachedTexts: string[] = [];
@@ -111,6 +125,7 @@ interface QueryResult {
     private?: boolean;
     previous?: Record<string, any>;
     project?: string;
+    written_by?: string;
     written_by_user?: string;
     created_by_user?: string;
 }
@@ -124,6 +139,7 @@ interface UpdateOptions {
     caller?: string;
     expectedVersion?: number;
     isPrivate?: boolean;
+    force?: boolean;
 }
 
 interface GraphEdgeInput {
@@ -197,17 +213,18 @@ async function logMemory(projectName: string, memoryType: MemoryType, content: s
     if (!MEMORY_TYPES.includes(memoryType)) {
         throw new Error(`Invalid memory type: ${memoryType}`);
     }
+    await assertNoSecret(content, metadata);
 
     const collectionName = await initMemoryBank(projectName);
 
     // Embed content with caching
-    const vectors = await getCachedEmbeddings([content]);
+    const vectors = await getCachedEmbeddings([content], "document");
     const vector = vectors[0];
 
     const pointId = topLevelId ? toPointId(topLevelId) : uuidv4();
 
     let version = 1;
-    let visibility: Visibility | undefined = looksSecret(content) ? "private" : stamp.visibility;
+    let visibility: Visibility | undefined = stamp.visibility;
     let existingPayload: Record<string, any> | undefined;
     if (topLevelId) {
         const [existing] = await client.retrieve(collectionName, { ids: [pointId], with_payload: true });
@@ -230,8 +247,8 @@ async function logMemory(projectName: string, memoryType: MemoryType, content: s
             version,
             written_by: stamp.writtenBy ?? projectName,
             written_by_session: SESSION_ID,
-            written_by_user: USER_ID,
-            created_by_user: existingPayload ? (existingPayload.created_by_user ?? existingPayload.written_by_user ?? USER_ID) : USER_ID,
+            written_by_user: currentUser(),
+            created_by_user: existingPayload ? (existingPayload.created_by_user ?? existingPayload.written_by_user ?? currentUser()) : currentUser(),
             write_token: uuidv4(),
             ...(visibility ? { visibility } : {})
         }, existingPayload)
@@ -267,6 +284,7 @@ function toQueryResult(point: { id: string | number; score?: number; payload?: R
         ...(payload.version !== undefined ? { version: payload.version } : {}),
         ...(payload.visibility === "private" ? { private: true } : {}),
         ...(payload.previous ? { previous: payload.previous } : {}),
+        ...(payload.written_by ? { written_by: payload.written_by } : {}),
         ...(payload.written_by_user ? { written_by_user: payload.written_by_user } : {}),
         ...(payload.created_by_user ? { created_by_user: payload.created_by_user } : {}),
         ...(project ? { project } : {})
@@ -284,22 +302,27 @@ async function queryMemory(projectName: string, queryText: string, memoryType: s
     const collectionName = `memory_bank_${projectName}`;
 
     // Use cached embeddings
-    const vectors = await getCachedEmbeddings([queryText]);
+    const vectors = await getCachedEmbeddings([queryText], "query");
     const vector = vectors[0];
 
     // Build filter
     const mustFilter: any[] = [{ key: "project", match: { value: projectName } }];
     if (memoryType) mustFilter.push({ key: "type", match: { value: memoryType } });
-    mustFilter.push(...metadataFilterClauses(metadataFilter), ...authorClauses(filters.author));
+    mustFilter.push(...metadataFilterClauses(metadataFilter), ...authorClauses(filters.author), ...sinceClauses(filters.since));
 
-    const { points: results } = await client.query(collectionName, {
+    const search = (must: any[]) => client.query(collectionName, {
         with_payload: true,
         query: vector,
         limit: topK,
-        filter: { must: mustFilter, must_not: [{ key: "type", match: { value: SETTINGS_TYPE } }] }
+        filter: { must, must_not: [{ key: "type", match: { value: SETTINGS_TYPE } }, expiredClause()] }
     });
+    const span: { from?: string; to?: string } = filters.since ? {} : route(queryText);
+    const windowed = span.from
+        ? (await search([...mustFilter, { key: "timestamp", range: { gte: span.from, ...(span.to ? { lte: new Date(Date.parse(span.to) - 1).toISOString() } : {}) } }])).points
+        : [];
+    const results = windowed.length ? windowed : (await search(mustFilter)).points;
 
-    const formattedResults: QueryResult[] = sinceOnly(results.map((hit: any) => toQueryResult(hit)), filters.since);
+    const formattedResults: QueryResult[] = results.map((hit: any) => toQueryResult(hit));
 
     // Cache the results
     cacheUtils.setCached(queryCache, cacheKey, formattedResults);
@@ -314,16 +337,15 @@ async function logMemoryChunked(projectName: string, memoryType: MemoryType, con
 
     const chunks = getEmbeddingProvider().chunkText(content, Infinity);
     const headId = topLevelId ? toPointId(topLevelId) : uuidv4();
-    const ids: string[] = [];
-    for (let i = 0; i < chunks.length; i++) {
-        ids.push(await logMemory(projectName, memoryType, chunks[i], i === 0 ? headId : null, {
-            ...metadata,
-            chunkGroup: headId,
-            chunkIndex: i,
-            chunkCount: chunks.length
-        }, stamp));
-    }
+    const head = await logMemory(projectName, memoryType, chunks[0], headId, { ...metadata, chunkGroup: headId, chunkIndex: 0, chunkCount: chunks.length }, stamp);
+    return appendChunks(projectName, memoryType, head, chunks, metadata, stamp);
+}
 
+async function appendChunks(projectName: string, memoryType: MemoryType, headId: string, chunks: string[], metadata: Record<string, any>, stamp: WriteStamp): Promise<string[]> {
+    const ids = [headId];
+    for (let i = 1; i < chunks.length; i++) {
+        ids.push(await logMemory(projectName, memoryType, chunks[i], null, { ...metadata, chunkGroup: headId, chunkIndex: i, chunkCount: chunks.length }, stamp));
+    }
     await createKnowledgeLink(projectName, ids.slice(1).map((toId, i) => ({
         from_id: ids[i],
         to_id: toId,
@@ -332,18 +354,32 @@ async function logMemoryChunked(projectName: string, memoryType: MemoryType, con
     return ids;
 }
 
+const CHUNK_KEYS = ["chunkGroup", "chunkIndex", "chunkCount"];
+
+async function rewriteChunkGroup(projectName: string, caller: string, headId: string, oldGroup: string | undefined, memoryType: MemoryType, chunks: string[] | null, metadata: Record<string, any>, visibility: Visibility | undefined): Promise<void> {
+    if (oldGroup) {
+        const { points } = await client.scroll(bankName(projectName), { filter: { must: [{ key: "metadata.chunkGroup", match: { value: oldGroup } }] }, limit: 1000, with_payload: false, with_vector: false });
+        const stale = points.map(point => String(point.id)).filter(id => id !== headId);
+        if (stale.length > 0) await deleteMemory(projectName, stale, caller);
+    }
+    if (chunks) {
+        const base = Object.fromEntries(Object.entries(metadata).filter(([key]) => !CHUNK_KEYS.includes(key)));
+        await appendChunks(projectName, memoryType, headId, chunks, base, { writtenBy: caller, visibility });
+    }
+}
+
 async function listMemory(projectName: string, memoryType: string | null = null, limit: number = 20, metadataFilter: Record<string, any> | null = null, filters: ReadFilters = {}): Promise<QueryResult[]> {
     const collectionName = await initMemoryBank(projectName);
 
     const mustFilter: any[] = [{ key: "project", match: { value: projectName } }];
     if (memoryType) mustFilter.push({ key: "type", match: { value: memoryType } });
-    mustFilter.push(...metadataFilterClauses(metadataFilter), ...authorClauses(filters.author));
+    mustFilter.push(...metadataFilterClauses(metadataFilter), ...authorClauses(filters.author), ...sinceClauses(filters.since));
 
     const points: any[] = [];
     let offset: string | number | null | undefined;
     do {
         const page = await client.scroll(collectionName, {
-            filter: { must: mustFilter, must_not: [{ key: "type", match: { value: SETTINGS_TYPE } }] },
+            filter: { must: mustFilter, must_not: [{ key: "type", match: { value: SETTINGS_TYPE } }, expiredClause()] },
             limit: Math.max(limit, LIST_PAGE_SIZE),
             ...(offset != null ? { offset } : {}),
             with_payload: true,
@@ -351,11 +387,12 @@ async function listMemory(projectName: string, memoryType: string | null = null,
         });
         points.push(...page.points);
         offset = page.next_page_offset;
+        if (points.filter((point: any) => !String(point.payload?.content ?? "").startsWith(PLACEHOLDER_PREFIX)).length >= limit) break;
     } while (offset != null);
 
-    return sinceOnly(points
+    return points
         .filter((point: any) => !String(point.payload?.content ?? "").startsWith(PLACEHOLDER_PREFIX))
-        .map((point: any) => toQueryResult(point)), filters.since)
+        .map((point: any) => toQueryResult(point))
         .sort((a: QueryResult, b: QueryResult) => String(b.timestamp).localeCompare(String(a.timestamp)))
         .slice(0, limit);
 }
@@ -372,12 +409,12 @@ interface HiveQuery {
 
 async function searchHive(caller: string, targets: string[], q: HiveQuery): Promise<QueryResult[]> {
     const projects = [...new Set(targets)];
-    if (projects.length > MAX_HIVE_PROJECTS) {
-        throw new Error(`At most ${MAX_HIVE_PROJECTS} projects per call; pick the most relevant from memory_admin op=list_projects.`);
+    if (projects.length > tuning.maxHiveProjects) {
+        throw new Error(`At most ${tuning.maxHiveProjects} projects per call; pick the most relevant from memory_admin op=list_projects.`);
     }
-    const limit = Math.min(q.limit ?? HIVE_DEFAULT_LIMIT, HIVE_MAX_LIMIT);
-    const minScore = (config.DISTANCE_METRIC || "Cosine") === "Cosine" ? minScoreForHeat(q.heat ?? DEFAULT_HEAT) : -Infinity;
-    const vector = q.query_text ? (await getCachedEmbeddings([q.query_text]))[0] : null;
+    const limit = Math.min(q.limit ?? tuning.hiveDefaultLimit, tuning.hiveMaxLimit);
+    const minScore = (config.DISTANCE_METRIC || "Cosine") === "Cosine" ? minScoreForHeat(q.heat ?? tuning.defaultHeat) : -Infinity;
+    const vector = q.query_text ? (await getCachedEmbeddings([q.query_text], "query"))[0] : null;
 
     const perProject = await Promise.all(projects.map(async (project): Promise<QueryResult[]> => {
         if (project === caller) {
@@ -391,19 +428,21 @@ async function searchHive(caller: string, targets: string[], q: HiveQuery): Prom
         const extra = [
             ...(q.memory_type ? [{ key: "type", match: { value: q.memory_type } }] : []),
             ...metadataFilterClauses(q.metadata_filter ?? null),
-            ...authorClauses(q.author)
+            ...authorClauses(q.author),
+            ...sinceClauses(q.since)
         ];
         const filter = foreignFilter(project, visibility, extra);
+        filter.must_not.push(expiredClause());
         if (vector) {
             const { points } = await client.query(bankName(project), { query: vector, limit, filter, with_payload: true });
-            return sinceOnly(points
+            return points
                 .filter(hit => hit.score >= minScore && isVisibleToForeign(hit.payload, visibility))
-                .map(hit => toQueryResult(hit, project)), q.since);
+                .map(hit => toQueryResult(hit, project));
         }
         const page = await client.scroll(bankName(project), { filter, limit: Math.max(limit, LIST_PAGE_SIZE), with_payload: true, with_vector: false });
-        return sinceOnly(page.points
+        return page.points
             .filter(point => isVisibleToForeign(point.payload, visibility))
-            .map(point => toQueryResult(point, project)), q.since)
+            .map(point => toQueryResult(point, project))
             .sort((a, b) => String(b.timestamp).localeCompare(String(a.timestamp)));
     }));
 
@@ -414,6 +453,8 @@ async function searchHive(caller: string, targets: string[], q: HiveQuery): Prom
     ).slice(0, limit);
 }
 
+interface NearEntry { id: string; type: string; score: number; preview: string }
+
 async function createMemory(
     caller: string,
     target: string | undefined,
@@ -421,27 +462,58 @@ async function createMemory(
     content: string,
     id: string | null,
     metadata: Record<string, any>,
-    isPrivate?: boolean
-): Promise<string[]> {
+    isPrivate?: boolean,
+    links: { to_id: string; relation: string }[] = []
+): Promise<{ ids: string[]; similar?: { id: string | number; score: number }; related: NearEntry[]; linked: { to: string; relation: string }[] }> {
+    content = stripPrivate(content);
+    checkWrite(content, metadata);
+    await assertNoSecret(content, metadata);
     const project = target ?? caller;
     const visibility = visibilityFromFlag(isPrivate);
     if (project !== caller) {
+        if (links.length) throw new Error("links can only be set when writing to your own project");
         if (!(await bankExists(project))) throw new Error(`Project ${project} not found or not shared`);
         const effective = visibility ?? await projectVisibility(project);
         if (effective !== "public") throw new Error(`Project ${project} not found or not shared`);
-        if (looksSecret(content)) throw new Error("Content looks like a secret; not written to another project");
         if (id) {
             const [existing] = await client.retrieve(bankName(project), { ids: [toPointId(id)], with_payload: false });
             if (existing) throw new Error(`${id} already exists in ${project}; use memory_update with expected_version`);
         }
     }
-    return logMemoryChunked(project, memoryType, content, id, metadata, { writtenBy: caller, visibility });
+    if (links.length) {
+        const found = await client.retrieve(await initMemoryBank(project), { ids: links.map(l => toPointId(l.to_id)), with_payload: false });
+        const have = new Set(found.map(p => String(p.id)));
+        const missing = links.filter(l => !have.has(toPointId(l.to_id)));
+        if (missing.length) throw new Error(`links point to entries that do not exist: ${missing.map(l => l.to_id).join(", ")}`);
+    }
+    const canCompare = project === caller && content.length <= MAX_TEXT_LENGTH_FOR_EMBEDDING && (config.DISTANCE_METRIC || "Cosine") === "Cosine";
+    const near: NearEntry[] = canCompare ? (await client.query(bankName(project), {
+        with_payload: true,
+        query: (await getCachedEmbeddings([content], "document"))[0],
+        limit: Math.max(3, tuning.autoLinkCount),
+        filter: {
+            must: [{ key: "project", match: { value: project } }],
+            must_not: [{ key: "type", match: { value: SETTINGS_TYPE } }, { key: "type", match: { value: "knowledgeLink" } }, { key: "type", match: { value: "contextHistory" } }]
+        }
+    })).points.filter((hit: any) => Number.isFinite(hit.score)).map((hit: any) => ({ id: String(hit.id), type: String(hit.payload?.type), score: Number(hit.score.toFixed(3)), preview: String(hit.payload?.content ?? "").slice(0, 100) })) : [];
+    const match = id ? undefined : near.find(n => n.type === memoryType && n.score >= tuning.duplicateScore);
+    const ids = await logMemoryChunked(project, memoryType, content, id, metadata, { writtenBy: caller, visibility });
+    const edges = links.length
+        ? links.map(l => ({ from_id: ids[0], to_id: l.to_id, relation: l.relation }))
+        : near.filter(n => n.score >= tuning.autoLinkScore && n.id !== ids[0]).slice(0, tuning.autoLinkCount).map(n => ({ from_id: ids[0], to_id: n.id, relation: "similar" }));
+    if (edges.length) await createKnowledgeLink(project, edges);
+    const linked = edges.map(e => ({ to: e.to_id, relation: e.relation }));
+    const related = near.filter(n => n.id !== ids[0]);
+    return match ? { ids, similar: { id: match.id, score: match.score }, related, linked } : { ids, related, linked };
 }
 
 async function updateMemory(projectName: string, memoryId: string, content?: string, metadata?: Record<string, any>, options: UpdateOptions = {}): Promise<{ version: number; private?: boolean }> {
     const caller = options.caller ?? projectName;
     const foreign = caller !== projectName;
     const notFound = () => new Error(`Memory ${memoryId} not found in project ${projectName}`);
+    if (content !== undefined) content = stripPrivate(content);
+    checkWrite(content, metadata);
+    await assertNoSecret(content, metadata);
 
     let visibilityDefault: Visibility = "public";
     if (foreign) {
@@ -450,14 +522,14 @@ async function updateMemory(projectName: string, memoryId: string, content?: str
         if (options.expectedVersion === undefined) {
             throw new Error("expected_version is required when updating another project's entry; read the entry first and pass its version");
         }
-        if (content !== undefined && looksSecret(content)) throw new Error("Content looks like a secret; not written to another project");
         visibilityDefault = await projectVisibility(projectName);
     }
     const collectionName = foreign ? bankName(projectName) : await initMemoryBank(projectName);
 
     const pointId = toPointId(memoryId);
     const attempts = options.expectedVersion === undefined ? 3 : 1;
-    const vectorOfNewContent = content !== undefined ? (await getCachedEmbeddings([content]))[0] : null;
+    const chunks = content !== undefined && content.length > MAX_TEXT_LENGTH_FOR_EMBEDDING ? getEmbeddingProvider().chunkText(content, Infinity) : null;
+    const vectorOfNewContent = content !== undefined ? (await getCachedEmbeddings(chunks ?? [content], "document"))[0] : null;
 
     for (let attempt = 1; ; attempt++) {
         const [previous] = await client.retrieve(collectionName, { ids: [pointId], with_payload: true, with_vector: true });
@@ -468,14 +540,20 @@ async function updateMemory(projectName: string, memoryId: string, content?: str
             throw new Error(conflictMessage(memoryId, previousPayload));
         }
 
-        const nextContent = content ?? String(previousPayload.content ?? "");
+        const nextContent = chunks ? chunks[0] : content ?? String(previousPayload.content ?? "");
+        if (content !== undefined) assertNoBulkShrink(String(previousPayload.content ?? ""), content, options.force);
         const vector = vectorOfNewContent ?? previous.vector as number[];
-        const nextMetadata = metadata
+        const nextMetadata: Record<string, any> = metadata
             ? { ...(previousPayload.metadata as Record<string, any> ?? {}), ...metadata }
-            : previousPayload.metadata ?? {};
+            : { ...(previousPayload.metadata ?? {}) };
+        const oldGroup = (previousPayload.metadata as Record<string, any> | undefined)?.chunkGroup;
+        const regroup = content !== undefined && (chunks !== null || oldGroup !== undefined);
+        if (regroup) {
+            for (const key of CHUNK_KEYS) delete nextMetadata[key];
+            if (chunks) Object.assign(nextMetadata, { chunkGroup: String(pointId), chunkIndex: 0, chunkCount: chunks.length });
+        }
 
         let visibility: Visibility | undefined = options.isPrivate !== undefined ? visibilityFromFlag(options.isPrivate) : previousPayload.visibility;
-        if (content !== undefined && looksSecret(content)) visibility = "private";
 
         const token = uuidv4();
         const { previous: _superseded, ...basePayload } = previousPayload;
@@ -487,14 +565,13 @@ async function updateMemory(projectName: string, memoryId: string, content?: str
             version: versionOf(previousPayload) + 1,
             written_by: caller,
             written_by_session: SESSION_ID,
-            written_by_user: USER_ID,
-            created_by_user: previousPayload.created_by_user ?? previousPayload.written_by_user ?? USER_ID,
+            written_by_user: currentUser(),
+            created_by_user: previousPayload.created_by_user ?? previousPayload.written_by_user ?? currentUser(),
             write_token: token,
             ...(visibility ? { visibility } : {}),
             ...(foreign ? { previous: snapshotOf(previousPayload) } : {})
         }, previousPayload);
 
-        if (foreign) await archiveSuperseded(projectName, pointId, previous.vector as number[], previousPayload);
         await client.upsert(collectionName, {
             wait: true,
             update_mode: "update_only",
@@ -505,6 +582,7 @@ async function updateMemory(projectName: string, memoryId: string, content?: str
         const [written] = await client.retrieve(collectionName, { ids: [pointId], with_payload: true });
         if (!written) throw notFound();
         if (written.payload?.write_token === token) {
+            if (regroup) await rewriteChunkGroup(projectName, caller, String(pointId), oldGroup, previousPayload.type as MemoryType, chunks, nextMetadata, visibility);
             cacheUtils.invalidateProjectCache(projectName);
             return { version: payload.version, ...(visibility === "private" ? { private: true } : {}) };
         }
@@ -516,17 +594,37 @@ async function updateMemory(projectName: string, memoryId: string, content?: str
     }
 }
 
+function assertCanDelete(records: Array<{ id: string | number; payload?: Record<string, any> | null }>): void {
+    if (currentUser() === config.PAM_ADMIN_USER) return;
+    const refused = records.filter(record => {
+        const author = record.payload?.created_by_user ?? record.payload?.written_by_user;
+        return author && author !== currentUser();
+    });
+    if (refused.length > 0) {
+        throw new Error(`Only the author or admin can delete ${refused.map(record => record.id).join(", ")}; use memory_update instead.`);
+    }
+}
+
+async function dropLinksTo(collection: string, ids: Array<string | number>): Promise<void> {
+    const link = { key: "type", match: { value: "knowledgeLink" } };
+    const match = { any: ids.map(String) };
+    const found = (await Promise.all(["metadata.sourceId", "metadata.targetId"].map(key => scrollAll(collection, { must: [link, { key, match }] }, false)))).flat();
+    if (found.length > 0) await client.delete(collection, { wait: true, points: [...new Set(found.map(point => point.id))] });
+}
+
 async function deleteMemory(projectName: string, memoryIds: string[], caller: string = projectName): Promise<number> {
     if (caller !== projectName) {
         if (!(await bankExists(projectName))) return 0;
         const visibility = await projectVisibility(projectName);
         const records = await client.retrieve(bankName(projectName), { ids: memoryIds.map(toPointId), with_payload: true, with_vector: true });
         const visible = records.filter(record => isVisibleToForeign(record.payload, visibility));
+        assertCanDelete(visible);
         for (const record of visible) {
             await archiveDeleted(projectName, caller, record.id, record.vector as number[], record.payload ?? {});
         }
         if (visible.length > 0) {
             await client.delete(bankName(projectName), { wait: true, points: visible.map(record => record.id) });
+            await dropLinksTo(bankName(projectName), visible.map(record => record.id));
             cacheUtils.invalidateProjectCache(projectName);
         }
         return visible.length;
@@ -534,12 +632,14 @@ async function deleteMemory(projectName: string, memoryIds: string[], caller: st
 
     const collectionName = await initMemoryBank(projectName);
 
-    const existing = await client.retrieve(collectionName, { ids: memoryIds.map(toPointId), with_payload: false });
+    const existing = await client.retrieve(collectionName, { ids: memoryIds.map(toPointId), with_payload: true });
     if (existing.length === 0) {
         return 0;
     }
+    assertCanDelete(existing);
 
     await client.delete(collectionName, { wait: true, points: existing.map((point: { id: string | number }) => point.id) });
+    await dropLinksTo(collectionName, existing.map((point: { id: string | number }) => point.id));
     cacheUtils.invalidateProjectCache(projectName);
     return existing.length;
 }
@@ -581,12 +681,13 @@ async function logStructuredMemory(projectName: string, contextType: "productCon
     if (!STRUCTURED_CONTEXT_TYPES.includes(contextType)) {
         throw new Error(`Invalid structured context type: ${contextType}`);
     }
+    await assertNoSecret(content);
 
     const collectionName = await initMemoryBank(projectName);
 
     // Embed content - convert to string for embedding
     const contentString = typeof content === 'string' ? content : JSON.stringify(content);
-    const vector = (await getEmbeddingProvider().embedTexts([contentString]))[0];
+    const vector = (await embedTexts([contentString], "document"))[0];
 
     const pointId = topLevelId || structuredContextId(projectName, contextType);
 
@@ -631,7 +732,7 @@ async function getStructuredContext(projectName: string, contextType: "productCo
 
     if (results.length === 0) {
         results = (await client.query(collectionName, {
-            query: (await getCachedEmbeddings([`context type: ${contextType}`]))[0],
+            query: (await getCachedEmbeddings([`context type: ${contextType}`], "query"))[0],
             limit: 1,
             filter: {
                 must: [
@@ -706,13 +807,14 @@ async function updateStructuredContext(projectName: string, contextType: "produc
 const MAX_GRAPH_EDGES = 10000;
 
 async function createKnowledgeLink(projectName: string, edges: GraphEdgeInput[]): Promise<KnowledgeLink[]> {
+    await assertNoSecret(edges);
     const collectionName = await initMemoryBank(projectName);
 
     const timestamp = new Date().toISOString();
     const contents = edges.map(edge =>
         edge.description || `${edge.from_id} ${edge.relation} ${edge.to_id}`
     );
-    const vectors = await getCachedEmbeddings(contents);
+    const vectors = await getCachedEmbeddings(contents, "document");
 
     const points = edges.map((edge, i) => ({
         id: uuidv4(),
@@ -841,7 +943,7 @@ async function getContextHistory(projectName: string, contextType: "productConte
 
     const { points: results } = await client.query(collectionName, {
         with_payload: true,
-        query: (await getEmbeddingProvider().embedTexts(["context history"]))[0],
+        query: (await embedTexts(["context history"], "query"))[0],
         limit: limit * 4,
         filter: {
             must: [
@@ -880,6 +982,7 @@ async function batchLogMemory(projectName: string, entries: BatchLogEntry[]): Pr
     if (!Array.isArray(entries) || entries.length === 0) {
         throw new Error("Entries must be a non-empty array");
     }
+    await assertNoSecret(entries);
 
     const collectionName = await initMemoryBank(projectName);
     const points: any[] = [];
@@ -889,7 +992,7 @@ async function batchLogMemory(projectName: string, entries: BatchLogEntry[]): Pr
         if (!MEMORY_TYPES.includes(entry.memoryType)) {
             throw new Error(`Invalid memory type: ${entry.memoryType}`);
         }
-        return getCachedEmbeddings([entry.content]);
+        return getCachedEmbeddings([entry.content], "document");
     });
 
     const vectors = await Promise.all(embedPromises);
@@ -934,7 +1037,7 @@ async function getSystemPatterns(projectName: string, limit: number = 50): Promi
 
     const { points: results } = await client.query(collectionName, {
         with_payload: true,
-        query: (await getCachedEmbeddings(["system patterns and conventions"]))[0],
+        query: (await getCachedEmbeddings(["system patterns and conventions"], "query"))[0],
         limit: limit,
         filter: {
             must: [
@@ -982,7 +1085,7 @@ async function initializeWorkspace(projectName: string, workspaceInfo: Workspace
 
         // Store workspace detection result
         const workspaceData = JSON.stringify(workspaceStructure);
-        const vector = (await getEmbeddingProvider().embedTexts([workspaceData]))[0];
+        const vector = (await embedTexts([workspaceData], "document"))[0];
 
         const pointId = uuidv4();
         const point = {
@@ -1007,7 +1110,7 @@ async function initializeWorkspace(projectName: string, workspaceInfo: Workspace
             initialized: true
         };
     } catch (error) {
-        // Fallback: return workspace structure without storing when Qdrant is unavailable
+        // Fallback: return workspace structure without storing when the database is unavailable
         const workspaceStructure: WorkspaceStructure = {
             projectName,
             detectedFiles: workspaceInfo.files || [],
@@ -1021,7 +1124,7 @@ async function initializeWorkspace(projectName: string, workspaceInfo: Workspace
             workspaceId: null,
             structure: workspaceStructure,
             initialized: false,
-            error: "Qdrant unavailable"
+            error: "memory database unavailable"
         };
     }
 }
@@ -1166,12 +1269,12 @@ async function exportMemoryToMarkdown(projectName: string, memoryTypes: MemoryTy
         // Convert to markdown
         return convertToMarkdown(exportData);
     } catch (error) {
-        // Fallback: return basic markdown when Qdrant is unavailable
+        // Fallback: return basic markdown when the database is unavailable
         const exportData: ExportData = {
             projectName,
             exportDate: new Date().toISOString(),
             sections: {
-                error: "Qdrant database unavailable for export"
+                error: "memory database unavailable for export"
             }
         };
 
@@ -1216,7 +1319,7 @@ async function importMemoryFromMarkdown(projectName: string, markdownContent: st
                 for (const entry of entries) {
                     const content = entry.content.replace(/\n?\*[^*\n]*\*$/, '').trim();
                     if (!content) continue;
-                    await logMemory(projectName, type as MemoryType, content);
+                    await logMemoryChunked(projectName, type as MemoryType, content);
                     importResults.imported++;
                 }
             }

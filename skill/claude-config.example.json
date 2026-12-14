@@ -2,10 +2,10 @@
   "mcpServers": {
     "mem": {
       "command": "npx",
-      "args": ["-y", "project-agent-memory@3.4.4"],
+      "args": ["-y", "project-agent-memory@4.0.0"],
       "env": {
-        "QDRANT_URL": "http://localhost:6333",
-        "QDRANT_API_KEY": "",
+        "PREST_URL": "http://localhost:3000",
+        "PREST_JWT_KEY": "",
         "EMBEDDING_PROVIDER": "onnx",
         "EMBEDDING_MODEL": "nomic-ai/nomic-embed-text-v1.5",
         "VECTOR_DIM": "768",

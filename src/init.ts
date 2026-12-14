@@ -1,5 +1,3 @@
-// Qdrant client initialization and helper functions
-import { QdrantClient } from "@qdrant/js-client-rest";
 import { v4 as uuidv4 } from "uuid";
 import config from "./config.js";
 import { PrestVectorClient } from "./backends/prest.js";
@@ -16,28 +14,14 @@ const MEMORY_TYPES: MemoryType[] = [
     "customData"
 ];
 
-// Map string to Qdrant distance
+// Map string to distance
 const DISTANCE_MAP: Record<string, string> = {
     Cosine: "Cosine",
     Euclid: "Euclid",
     Dot: "Dot",
 };
 
-function qdrantPort(url: string): number {
-    const parsed = new URL(url);
-    if (parsed.port) return Number(parsed.port);
-    return parsed.protocol === "https:" ? 443 : 80;
-}
-
-const client: VectorClient = config.MEMORY_BACKEND === "postgres"
-    ? new PrestVectorClient()
-    : new QdrantClient({
-        url: config.QDRANT_URL,
-        port: qdrantPort(config.QDRANT_URL),
-        apiKey: config.QDRANT_API_KEY || undefined,
-        // @ts-ignore - checkCompatibility may not be in the types but is valid
-        checkCompatibility: false
-    }) as unknown as VectorClient;
+const client: VectorClient = new PrestVectorClient();
 
 function readVectorSize(params: unknown): number | undefined {
     const vectors = (params as { vectors?: unknown })?.vectors;
@@ -98,7 +82,7 @@ async function initMemoryBank(projectName: string): Promise<string> {
                 `Collection ${collectionName} has vector size ${currentSize} but VECTOR_DIM=${config.VECTOR_DIM}. ` +
                 `Nothing was changed. To keep using it, set VECTOR_DIM=${currentSize} with the same ` +
                 `EMBEDDING_PROVIDER/EMBEDDING_MODEL that created it. To switch models, migrate the data first ` +
-                `(see "Migrating from memory-qdrant-mcp v2.x" in the README), or delete the collection yourself ` +
+                `or delete the collection yourself ` +
                 `with memory_admin op=delete_collection.`
             );
         }
@@ -119,4 +103,4 @@ async function initMemoryBank(projectName: string): Promise<string> {
     return collectionName;
 }
 
-export { initMemoryBank, createMemoryBank, client, readVectorSize, qdrantPort };
+export { initMemoryBank, createMemoryBank, client, readVectorSize };

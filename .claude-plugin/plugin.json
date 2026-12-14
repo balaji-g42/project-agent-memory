@@ -1,8 +1,8 @@
 {
   "name": "pam",
   "displayName": "PAM - Project Agent Memory",
-  "description": "Persistent, semantically searchable agent memory backed by Qdrant or PostgreSQL/pgvector, with memory-first session hooks and a mandatory commit-logging Stop hook.",
-  "version": "3.4.4",
+  "description": "Persistent, semantically searchable agent memory backed by PostgreSQL/pgvector, with memory-first session hooks and a mandatory commit-logging Stop hook.",
+  "version": "4.0.0",
   "author": { "name": "Balaji.G" },
   "homepage": "https://github.com/balaji-g42/project-agent-memory",
   "repository": "https://github.com/balaji-g42/project-agent-memory",
@@ -11,39 +11,27 @@
   "supportUrl": "https://github.com/balaji-g42/project-agent-memory/issues",
   "privacyPolicyUrl": "https://github.com/balaji-g42/project-agent-memory/blob/master/PRIVACY.md",
   "termsOfServiceUrl": "https://github.com/balaji-g42/project-agent-memory/blob/master/LICENSE",
-  "keywords": ["memory", "mcp", "qdrant", "pgvector", "context"],
+  "keywords": ["memory", "mcp", "pgvector", "context"],
   "icon": "./assets/icon.png",
   "skills": "./skill/",
   "userConfig": {
     "store": {
       "type": "string",
       "title": "Store",
-      "description": "local: hive for this machine only, needs Docker. cloud: hive for all your machines, self-hostable pREST. Used only when ~/mcp/project-agent-memory/config.json does not exist yet.",
-      "options": ["local", "cloud"],
-      "default": "cloud"
+      "description": "local: run PAM-server on this machine with Docker (http://localhost:8000). pam-server: connect to a PAM-server that runs elsewhere. Used only when ~/mcp/project-agent-memory/config.json does not exist yet.",
+      "options": ["local", "pam-server"],
+      "default": "pam-server"
     },
-    "prest_url": {
+    "pam_server_url": {
       "type": "string",
-      "title": "pREST URL",
-      "description": "Cloud only. Base URL of your pREST server, for example https://pg-mem.example.com"
+      "title": "PAM-server URL",
+      "description": "pam-server only. Public URL of your PAM-server, for example https://pam.example.com or https://example.com/pam-server"
     },
-    "prest_jwt_key": {
+    "pam_token": {
       "type": "string",
-      "title": "pREST JWT key",
-      "description": "Cloud only. JWT signing key of your pREST server.",
+      "title": "Access key",
+      "description": "Your access key from your PAM-server admin. The admin copies their own from <PAM-server URL>/ui/console, Settings > Create key > Copy key. Local: leave empty until the local stack is up.",
       "sensitive": true
-    },
-    "prest_database": {
-      "type": "string",
-      "title": "pREST database",
-      "description": "Cloud only. Database name.",
-      "default": "memory"
-    },
-    "prest_admin": {
-      "type": "string",
-      "title": "pREST admin name",
-      "description": "Cloud only. Admin user that registers queries.",
-      "default": "admin"
     }
   },
   "mcpServers": {
@@ -52,10 +40,8 @@
       "args": ["${CLAUDE_PLUGIN_ROOT}/bin/server.cjs"],
       "env": {
         "PAM_SEED_STORE": "${user_config.store}",
-        "PAM_SEED_PREST_URL": "${user_config.prest_url}",
-        "PAM_SEED_PREST_JWT_KEY": "${user_config.prest_jwt_key}",
-        "PAM_SEED_PREST_DATABASE": "${user_config.prest_database}",
-        "PAM_SEED_PREST_ADMIN": "${user_config.prest_admin}"
+        "PAM_SEED_PAM_SERVER_URL": "${user_config.pam_server_url}",
+        "PAM_SEED_PAM_TOKEN": "${user_config.pam_token}"
       }
     }
   }
