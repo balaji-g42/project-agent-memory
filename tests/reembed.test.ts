@@ -1,5 +1,8 @@
 import { describe, it, expect, beforeAll, afterAll } from '@jest/globals';
 import { existsSync, unlinkSync } from 'node:fs';
+import { execFileSync } from 'node:child_process';
+import path from 'node:path';
+import { pathToFileURL } from 'node:url';
 import config from '../src/config.js';
 import { PrestVectorClient } from '../src/backends/prest.js';
 import { reembed } from '../src/server/reembed.js';
@@ -53,7 +56,9 @@ describe('re-embedding', () => {
     }, 120000);
 
     it('re-embeds stored text, keeps zero vectors and payloads', async () => {
-        await reembed(client, false, false, [BANK]);
+        const mods = ['backends/prest.js', 'server/reembed.js'].map(f => JSON.stringify(pathToFileURL(path.resolve('dist', f)).href));
+        const script = `const [{ PrestVectorClient }, { reembed }] = await Promise.all([import(${mods[0]}), import(${mods[1]})]); await reembed(new PrestVectorClient(), false, false, [${JSON.stringify(BANK)}]);`;
+        execFileSync('node', ['--input-type=module', '-e', script], { encoding: 'utf8' });
         const after = await read();
         expect(close(after[ids.text].vector!, vectors.text)).toBe(false);
         expect(after[ids.empty].vector!.every(v => v === 0)).toBe(true);
