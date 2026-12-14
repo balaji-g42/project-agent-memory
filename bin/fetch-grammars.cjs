@@ -7,7 +7,9 @@ const RELEASE = `https://api.github.com/repos/balaji-g42/project-agent-memory/re
 const dir = path.join(__dirname, "..", "grammars");
 
 async function main() {
-  const res = await fetch(RELEASE, { headers: { Accept: "application/vnd.github+json" } });
+  const headers = { Accept: "application/vnd.github+json" };
+  if (process.env.GITHUB_TOKEN) headers.Authorization = `Bearer ${process.env.GITHUB_TOKEN}`;
+  const res = await fetch(RELEASE, { headers });
   if (!res.ok) throw new Error(`release ${TAG}: HTTP ${res.status}`);
   const assets = (await res.json()).assets.filter((a) => /^[A-Za-z0-9._-]+\.wasm$/.test(a.name) && !a.name.includes(".."));
   if (assets.length === 0) throw new Error(`release ${TAG} has no .wasm assets`);

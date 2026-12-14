@@ -22,6 +22,8 @@ jobs:
 
       - run: npm ci
       - run: node bin/fetch-grammars.cjs
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
       - run: npm run build
 
       - name: Start Postgres and pREST
@@ -75,6 +77,8 @@ jobs:
 
       - if: steps.version.outputs.skip != 'true'
         run: npm publish --provenance --access public
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
       - if: steps.version.outputs.skip != 'true'
         run: gh release create "v${{ steps.version.outputs.version }}" --target "${{ github.event.pull_request.merge_commit_sha }}" --title "v${{ steps.version.outputs.version }}" --generate-notes
