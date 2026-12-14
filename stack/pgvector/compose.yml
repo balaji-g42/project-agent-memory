@@ -58,6 +58,7 @@ services:
       - PREST_QUERIES_LOCATION=/app/queries
       - PREST_ACCESS_RESTRICT=true
       - PREST_QUERIES_RESTRICT=true
+      - PREST_BUILD_PLUGINS=0
       - 'PREST_CONFIG_JSON={"queries":{"users":[{"name":"admin","scripts":[{"location":"auth","name":"*","permissions":["read","write"]}]},{"name":"pam-server-app","scripts":[{"location":"memory","name":"*","permissions":["read","write"]}]}]}}'
     ports:
       - "127.0.0.1:3000:3000"
