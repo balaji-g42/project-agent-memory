@@ -75,8 +75,6 @@ jobs:
 
       - if: steps.version.outputs.skip != 'true'
         run: npm publish --provenance --access public
-        env:
-          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
 
       - if: steps.version.outputs.skip != 'true'
         run: gh release create "v${{ steps.version.outputs.version }}" --target "${{ github.event.pull_request.merge_commit_sha }}" --title "v${{ steps.version.outputs.version }}" --generate-notes
