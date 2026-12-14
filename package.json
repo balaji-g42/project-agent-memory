@@ -47,7 +47,7 @@
   "homepage": "https://github.com/balaji-g42/project-agent-memory.git",
   "dependencies": {
     "@google/generative-ai": "^0.24.1",
-    "@huggingface/transformers": "^3.0.0",
+    "@huggingface/transformers": "^4.3.2",
     "@modelcontextprotocol/sdk": "^1.26.0",
     "@qdrant/js-client-rest": "^1.19.0",
     "axios": "^1.12.1",
