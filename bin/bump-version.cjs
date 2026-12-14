@@ -44,4 +44,4 @@ for (const f of docs) {
   if (updated !== text) write(f, updated);
 }
 
-console.log(`${old} -> ${next}. Commit, open a PR to master; merging it publishes v${next}.`);
+console.log(`${old} -> ${next}. Commit, then push tag plugin-v${next} to publish npm or server-v${next} to publish the Docker image.`);
