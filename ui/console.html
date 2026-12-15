@@ -192,7 +192,7 @@
     </div>
     <div class="nav-list">
     <a class="nav-item" href="#" data-page="overview" title="Overview"><svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="7" height="9" rx="1"/><rect x="14" y="3" width="7" height="5" rx="1"/><rect x="14" y="12" width="7" height="9" rx="1"/><rect x="3" y="16" width="7" height="5" rx="1"/></svg><span class="nav-label">Overview</span></a>
-    <a class="nav-item admin-only" href="#memory" data-page="memory" title="Memory graph"><svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><circle cx="6" cy="6" r="2.5"/><circle cx="18" cy="8" r="2.5"/><circle cx="9" cy="18" r="2.5"/><path d="M8.3 7.2l7.4.6M7 8.4l1.4 7.2M16.6 10.1l-5.9 6.2"/></svg><span class="nav-label">Memory graph</span></a>
+    <a class="nav-item" href="#memory" data-page="memory" title="Memory graph"><svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><circle cx="6" cy="6" r="2.5"/><circle cx="18" cy="8" r="2.5"/><circle cx="9" cy="18" r="2.5"/><path d="M8.3 7.2l7.4.6M7 8.4l1.4 7.2M16.6 10.1l-5.9 6.2"/></svg><span class="nav-label">Memory graph</span></a>
     <a class="nav-item" href="#code" data-page="code" title="Code graph"><svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M8 7l-5 5 5 5M16 7l5 5-5 5M13.5 4l-3 16"/></svg><span class="nav-label">Code graph</span></a>
     <a class="nav-item admin-only" href="#requests" data-page="requests" title="Notifications"><svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M6 8a6 6 0 0 1 12 0c0 7 3 9 3 9H3s3-2 3-9"/><path d="M10.3 21a1.9 1.9 0 0 0 3.4 0"/></svg><span class="nav-label">Notifications</span><span id="request-badge" class="badge" hidden></span></a>
     <a class="nav-item admin-only" href="#users" data-page="users" title="Users"><svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><circle cx="9" cy="8" r="3.5"/><path d="M2.5 20c.6-3.6 3.2-6 6.5-6s5.9 2.4 6.5 6"/><path d="M16 4.5a3.5 3.5 0 0 1 0 7"/><path d="M18 14.3c2 .8 3.2 2.9 3.5 5.7"/></svg><span class="nav-label">Users</span></a>
@@ -236,6 +236,9 @@
     </section>
     <h3>Projects</h3>
     <ul id="projects" class="card list"></ul>
+    <h3>My activity</h3>
+    <p id="my-activity-error" class="error" role="alert"></p>
+    <ul id="my-activity" class="card list"></ul>
   </section>
   <section id="page-graph" class="page graph-page" aria-labelledby="page-title" hidden>
     <div class="graph-bar">
@@ -280,7 +283,7 @@
     </div>
   </section>
   <section id="page-requests" class="page" aria-labelledby="page-title" hidden>
-    <p class="muted">Requests from users: lost passwords, ban lifts and asks to be let back in. Open ones first.</p>
+    <p class="muted">Requests from users: lost passwords, ban lifts and asks to be let back in. Bans the server placed show here too. Open ones first.</p>
     <p id="requests-error" class="error" role="alert"></p>
     <div class="card table-wrap">
       <table class="table">
@@ -290,7 +293,7 @@
     </div>
   </section>
   <section id="page-audit" class="page" aria-labelledby="page-title" hidden>
-    <p class="muted">Every change made to users in this console, newest first. The last 200 are shown.</p>
+    <p class="muted">Every change made to users in this console, and every flag, ban and kick the server placed, newest first. The last 200 are shown.</p>
     <p id="audit-error" class="error" role="alert"></p>
     <div class="card table-wrap">
       <table class="table">
@@ -373,6 +376,8 @@
         <div class="row-actions">
           <button type="button" class="ghost bordered" data-action="clear-email">Clear email</button>
         </div>
+        <h3>Activity</h3>
+        <ul id="user-activity" class="key-list"></ul>
         <h3>Membership</h3>
         <p id="kick-note" class="hint"></p>
         <div class="row-actions">

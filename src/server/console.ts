@@ -1,8 +1,8 @@
-import { signUserToken, type Grant, type Role } from "./auth.js";
+import { personalProject, roleFor, signUserToken, type Grant, type Role } from "./auth.js";
 import { emptyState, standing, banned, BASE_BAN_MS, EXPIRY, FORCED_SYNC_LIMIT, HIGHEST_KARMA, HIGH_KARMA, KICK_AFTER_BANS, PRIVATE_LIMIT } from "./karma.js";
 import { buildFlags } from "../buildFlags.js";
 import { tuning, TUNING_RANGE, type Tuning } from "../constants.js";
-import { addRequest, addToken, addUser, audit, clearEmail, deleteUser, getRequest, graphRead, listAudit, listProjectNames, listRequests, listUsers, loadKarma, resolveRequest, revokeToken, revokeUserTokens, saveKarma, setRoles, putSetting } from "./store.js";
+import { addRequest, addToken, addUser, audit, clearEmail, deleteUser, getRequest, graphRead, listAudit, listProjectNames, listRequests, listUsers, loadKarma, resolveRequest, revokeToken, revokeUserTokens, saveKarma, setRoles, putSetting, userGrants } from "./store.js";
 import { generatePassword } from "./admin.js";
 
 export type ConsoleContext = {
@@ -15,7 +15,7 @@ export type ConsoleContext = {
     setPassword?: (user: string, password: string) => Promise<boolean>;
 };
 
-export const USER_PATHS = new Set(["me", "graph/projects", "graph/code", "graph/code/nodes", "me/token", "me/token/copy", "me/request"]);
+export const USER_PATHS = new Set(["me", "graph/projects", "graph/memory", "graph/memory/nodes", "graph/code", "graph/code/nodes", "me/token", "me/token/copy", "me/request", "me/audit"]);
 const MESSAGE_LIMIT = 1000;
 
 function pickPassword(body: any): string | { error: string } {
@@ -48,14 +48,22 @@ async function findUser(name: unknown) {
 
 const MAX_IDS = 200;
 
-export async function consoleGet(path: string, query: URLSearchParams = new URLSearchParams(), actor = ""): Promise<ConsoleResult> {
+async function readableBy(actor: string, admin: boolean): Promise<(project: string) => boolean> {
+    if (admin) return () => true;
+    const grants = await userGrants(actor);
+    grants.push({ project: personalProject(actor), role: "rw" });
+    return project => roleFor(grants, project) > 0;
+}
+
+export async function consoleGet(path: string, query: URLSearchParams = new URLSearchParams(), actor = "", admin = false): Promise<ConsoleResult> {
     const project = query.get("project") ?? "";
     if (path === "me") return { status: 200, data: { tokens: (await findUser(actor))?.tokens ?? [] } };
     if (path === "graph/projects") {
-        const [memory, code] = await Promise.all([listProjectNames(), graphRead("list_code_projects", {})]);
-        return { status: 200, data: { memory, code: code.map(r => String(r.project)) } };
+        const [memory, code, readable] = await Promise.all([listProjectNames(), graphRead("list_code_projects", {}), readableBy(actor, admin)]);
+        return { status: 200, data: { memory: memory.filter(readable), code: code.map(r => String(r.project)).filter(readable) } };
     }
     if (path.startsWith("graph/") && !project) return { status: 400, reason: "choose a project" };
+    if (path.startsWith("graph/") && !(await readableBy(actor, admin))(project)) return { status: 403, reason: `you have no role on ${project}` };
     const ids = (query.get("ids") ?? "").split("\n").filter(Boolean);
     if (ids.length > MAX_IDS) return { status: 400, reason: `ask for at most ${MAX_IDS} nodes at a time` };
     const memory = `memory_bank_${project}`;
@@ -96,7 +104,8 @@ export async function consoleGet(path: string, query: URLSearchParams = new URLS
         return { status: 200, data: { users } };
     }
     if (path === "projects") return { status: 200, data: { projects: await listProjectNames() } };
-    if (path === "audit") return { status: 200, data: { rows: await listAudit() } };
+    if (path === "audit") return { status: 200, data: { rows: await listAudit(query.get("user") ?? "") } };
+    if (path === "me/audit") return { status: 200, data: { rows: await listAudit(actor) } };
     if (path === "requests") return { status: 200, data: { rows: await listRequests() } };
     if (path === "settings") return {
         status: 200,
@@ -138,6 +147,14 @@ export async function consolePost(path: string, body: any, ctx: ConsoleContext):
     }
     if (path === "me/request") {
         const message = typeof body?.message === "string" ? body.message.slice(0, MESSAGE_LIMIT) : "";
+        if (body?.kind === "wrong-ban") {
+            const ban = (await listAudit(ctx.actor)).find(r => String(r.id) === String(body.id) && r.action === "ban" && r.actor === "pam-server");
+            if (!ban) return { status: 404, reason: "no such ban on your account" };
+            const d = ban.detail;
+            await addRequest(ctx.actor, "wrong-ban", `Ban #${ban.id}: ${d.kind} (${d.severity}) through ${d.tool} on ${d.project}, until ${d.until}. ${message}`.trim());
+            await audit(ctx.actor, "report wrong ban", ctx.actor, { id: ban.id });
+            return { status: 200, data: {} };
+        }
         if (!banned(await loadKarma(ctx.actor), Date.now())) return { status: 409, reason: "you are not banned" };
         await addRequest(ctx.actor, "ban-lift", message);
         await audit(ctx.actor, "request ban lift", ctx.actor);

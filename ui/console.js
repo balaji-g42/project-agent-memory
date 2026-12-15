@@ -96,7 +96,11 @@ async function loadHome(firstTime) {
     $("welcome").hidden = !firstTime;
     show("home");
     showPage();
-    if (session.admin) loadRequests().catch(() => {});
+    if (session.admin) { loadRequests().catch(() => {}); watchRequests(); }
+    $("my-activity-error").textContent = "";
+    call(ADMIN + "me/audit")
+        .then(({ rows }) => $("my-activity").replaceChildren(...activityItems(rows, "Nothing yet. Flags, bans and changes to your account show up here.", true)))
+        .catch(error => { $("my-activity-error").textContent = `Couldn't load your activity: ${error.message}`; });
 }
 
 async function route(firstTime = false) {
@@ -392,8 +396,8 @@ setTheme(localStorage.getItem("pam-theme") ?? (matchMedia("(prefers-color-scheme
 
 const ADMIN = "api/console/admin/";
 const PAGES = { overview: "Overview", memory: "Memory graph", code: "Code graph", requests: "Notifications", users: "Users", audit: "Audit log", settings: "Settings" };
-const ADMIN_PAGES = new Set(["memory", "requests", "users", "audit"]);
-const REQUEST_KINDS = { password: "Lost password", "ban-lift": "Lift ban", "un-kick": "Let back in" };
+const ADMIN_PAGES = new Set(["requests", "users", "audit"]);
+const REQUEST_KINDS = { password: "Lost password", "ban-lift": "Lift ban", "un-kick": "Let back in", ban: "Ban placed", "wrong-ban": "Wrong ban report" };
 const SECTION = { memory: "graph", code: "graph" };
 const STANDING = { good: "Good", limited: "Limited", "very limited": "Very limited", "at risk": "At risk", stranger: "New" };
 let users = [];
@@ -530,6 +534,14 @@ const RESOLVE = {
     "ban-lift": ["Lift ban", name => `${name} can read the hive again at once. Their karma history stays.`, name => call(ADMIN + "ban/reset", { name })],
     "un-kick": ["Let back in", name => `${name}'s karma starts fresh. They have no project access or key until you give them one.`, name => call(ADMIN + "unkick", { name })]
 };
+RESOLVE.ban = RESOLVE["wrong-ban"] = RESOLVE["ban-lift"];
+
+let requestStream;
+function watchRequests() {
+    if (requestStream) return;
+    requestStream = new EventSource(ADMIN + "events");
+    requestStream.addEventListener("request", () => loadRequests().catch(() => {}));
+}
 
 async function loadRequests() {
     $("requests-error").textContent = "";
@@ -572,6 +584,7 @@ async function loadAudit() {
 function describe(row) {
     const d = typeof row.detail === "string" ? JSON.parse(row.detail) : row.detail ?? {};
     const list = grants => (grants ?? []).map(g => `${g.project === "*" ? "All projects" : g.project}: ${ROLES[g.role] ?? g.role}`).join(", ") || "none";
+    if ("posted" in d) return [`${String(d.kind).replace(/_/g, " ")} (${d.severity})`, d.until ? `until ${when(d.until)}` : "", `through ${d.tool} on ${d.project}`, `posted ${d.posted}`].filter(Boolean).join(", ");
     if (d.grants) return list(d.grants);
     if (d.to) return `${list(d.from)} to ${list(d.to)}`;
     if (d.roles) return `had ${list(d.roles)}`;
@@ -579,7 +592,30 @@ function describe(row) {
     return "";
 }
 
-function grantRow(grant = { project: "", role: "r" }) {
+function activityItems(rows, empty, own = false) {
+    if (!rows.length) return [el("li", { className: "muted", textContent: empty })];
+    return rows.map(r => el("li", {},
+        el("span", {}, el("b", { textContent: r.action }), el("span", { className: "muted", textContent: ` ${when(r.at)} by ${r.actor}` })),
+        el("span", { className: "detail", textContent: describe(r) }),
+        own && r.action === "ban" && r.actor === "pam-server" ? wrongBanForm(r.id) : null));
+}
+
+function wrongBanForm(id) {
+    const input = el("input", { type: "text", maxLength: 1000, placeholder: "Why the ban is wrong (optional)", ariaLabel: "Why the ban is wrong" });
+    const error = el("p", { className: "error", role: "alert" });
+    const button = el("button", { type: "button", textContent: "Report wrong ban" });
+    button.onclick = async () => {
+        error.textContent = "";
+        try {
+            await call(ADMIN + "me/request", { kind: "wrong-ban", id, message: input.value });
+            button.textContent = "Report sent";
+            button.disabled = input.disabled = true;
+        } catch (e) { error.textContent = e.message; }
+    };
+    return el("span", { className: "wrong-ban" }, input, button, error);
+}
+
+function grantRow(grant ={ project: "", role: "r" }) {
     const id = "g" + Math.random().toString(36).slice(2, 8);
     const project = el("input", { id: id + "p", value: grant.project === "*" ? "All projects" : grant.project, autocomplete: "off", spellcheck: false, required: true });
     project.setAttribute("list", "project-names");
@@ -623,6 +659,10 @@ function openUser(user = null) {
             el("span", {}, el("code", { textContent: t.jti.slice(0, 8) }), el("span", { className: "muted", textContent: t.revoked_at ? ` revoked ${when(t.revoked_at)}` : ` issued ${when(t.created_at)}` })),
             t.revoked_at ? null : el("button", { type: "button", className: "ghost bordered danger", textContent: "Revoke", ariaLabel: `Revoke key ${t.jti.slice(0, 8)}`, onclick: () => confirmAction("Revoke this key?", `Anything using key ${t.jti.slice(0, 8)} stops working at once.`, "Revoke key", () => call(ADMIN + "token/revoke", { jti: t.jti })) }))));
         if (!keys.length) $("key-list").append(el("li", { className: "muted", textContent: "No keys yet." }));
+        $("user-activity").replaceChildren(el("li", { className: "muted", textContent: "Loading…" }));
+        call(ADMIN + "audit?user=" + encodeURIComponent(user.name))
+            .then(({ rows }) => $("user-activity").replaceChildren(...activityItems(rows, "No flags, bans or changes yet.")))
+            .catch(error => $("user-activity").replaceChildren(el("li", { className: "error", textContent: `Couldn't load activity: ${error.message}` })));
         $("kick-note").textContent = user.kicked
             ? `${user.name} is kicked out. Letting them back in resets their karma; then give them project access and a new key.`
             : `Kicking out revokes every key, removes all project access and moves ${user.name}'s public memory to you. Deleting does the same and then removes the user.`;
@@ -846,7 +886,6 @@ function ensure3d() {
         .onNodeClick(n => pickNode(n.id))
         .onBackgroundClick(() => { if (!g.linking) selectNode(null); })
         .onNodeHover(n => { spin.hover = !!n; spinNow(); })
-        .warmupTicks(100)
         .cooldownTicks(Infinity)
         .cooldownTime(Infinity)
         .onEngineTick(orbitTick);
@@ -906,31 +945,44 @@ function legend() {
     }));
 }
 
+function clearGraph(mode, project) {
+    Object.assign(g, { mode, project, nodes: new Map(), links: [], allLinks: [], next: null, total: 0, selected: null, matches: new Set(), linking: null });
+    g.view3?.graphData({ nodes: [], links: [] });
+    $("link-banner").hidden = true;
+    document.querySelector("[data-action=graph-more]").hidden = true;
+    selectNode(null);
+    $("graph-count").textContent = "Loading…";
+}
+
 async function openGraph(mode) {
+    if (g.mode !== mode) clearGraph(mode, "");
     $("type-field").hidden = mode !== "memory";
     $("graph-query").placeholder = mode === "memory" ? "Search memory by meaning" : "Find a file or function";
     $("graph-canvas").setAttribute("aria-label", mode === "memory" ? "Memory graph" : "Code graph");
     $("graph-error").textContent = "";
     let lists;
-    try { lists = await call(ADMIN + "graph/projects"); } catch (error) { $("graph-error").textContent = `Couldn't load projects: ${error.message}`; return; }
+    try { lists = await call(ADMIN + "graph/projects"); } catch (error) {
+        if (g.mode !== mode) return;
+        $("graph-error").textContent = `Couldn't load projects: ${error.message}`;
+        if (!g.nodes.size) $("graph-count").textContent = "";
+        return;
+    }
+    if (g.mode !== mode) return;
     const names = mode === "memory" ? lists.memory : lists.code;
     const want = g.mode === mode && names.includes(g.project) ? g.project : names.includes(localStorage.getItem("pam-graph-" + mode)) ? localStorage.getItem("pam-graph-" + mode) : names[0];
     $("graph-project").replaceChildren(...names.map(n => el("option", { value: n, textContent: n, selected: n === want })));
     if (!names.length) {
         $("graph-error").textContent = mode === "code" ? "No code graph yet. Index a code base with code_graph op=index first." : "No memory projects yet.";
+        $("graph-count").textContent = "";
         return;
     }
-    if (g.mode === mode && g.project === want && g.nodes.size) return draw();
-    g.mode = mode;
+    if (g.project === want && g.nodes.size) return draw();
     await loadGraph(want);
 }
 
 async function loadGraph(project, type = $("graph-type").value) {
-    Object.assign(g, { project, nodes: new Map(), allLinks: [], next: null, total: 0, selected: null, matches: new Set(), linking: null });
+    clearGraph(g.mode, project);
     localStorage.setItem("pam-graph-" + g.mode, project);
-    $("link-banner").hidden = true;
-    selectNode(null);
-    $("graph-count").textContent = "Loading…";
     await loadPage(type, true);
 }
 
@@ -939,12 +991,15 @@ async function loadPage(type = $("graph-type").value, first = false) {
     if (g.next) q.set("after", g.next);
     if (g.mode === "memory" && type) q.set("type", type);
     $("graph-error").textContent = "";
+    const asked = g.nodes;
     let page;
     try { page = await call(`${ADMIN}graph/${g.mode}?${q}`); } catch (error) {
+        if (g.nodes !== asked) return;
         $("graph-error").textContent = `Couldn't load the graph: ${error.message}`;
         $("graph-count").textContent = "";
         return;
     }
+    if (g.nodes !== asked) return;
     for (const n of page.nodes) g.nodes.set(n.id, n);
     g.next = page.next;
     if (page.links) g.allLinks = page.links.map(l => ({ id: l.id, source_id: l.source, target_id: l.target, relation: l.relation }));
@@ -980,7 +1035,9 @@ setInterval(liveRefresh, 5000);
 async function fetchNodes(ids) {
     const missing = [...new Set(ids)].filter(id => id && !g.nodes.has(id)).slice(0, MAX_FETCH);
     if (!missing.length) return 0;
+    const asked = g.nodes;
     const { nodes } = await call(`${ADMIN}graph/${g.mode}/nodes?${new URLSearchParams({ project: g.project, ids: missing.join(g.mode === "code" ? "\n" : ",") })}`);
+    if (g.nodes !== asked) return 0;
     for (const n of nodes) g.nodes.set(n.id, n);
     return nodes.length;
 }
