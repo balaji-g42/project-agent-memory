@@ -8,8 +8,8 @@ import { createInterface } from "node:readline";
 import config from "../config.js";
 import { buildFlags } from "../buildFlags.js";
 import { readableContext, userContext } from "../identity.js";
-import { PERSONAL_PREFIX, denied, parseGrants, personalProject, requiredAccess, roleFor, signUserToken, verifyUserToken, type Grant } from "./auth.js";
-import { addRequest, addUser, audit, bindEmail, ensureAuthSchema, ensureUser, getSetting, grantsFor, hasEmailColumn, kickUser, loadKarma, revokeToken, saveKarma, userGrants } from "./store.js";
+import { PERSONAL_PREFIX, denied, parseGrants, personalProject, requiredAccess, signUserToken, verifyUserToken } from "./auth.js";
+import { addRequest, addUser, audit, bindEmail, ensureAuthSchema, ensureUser, getSetting, grantsFor, hasEmailColumn, kickUser, loadKarma, requestEvents, revokeToken, saveKarma, userGrants } from "./store.js";
 import { tuning, TUNING_RANGE } from "../constants.js";
 import { AUTH_PATH, changeTempPassword, checkPassword, checkSecondFactor, clearTotp, consoleUser, createLogin, deleteLogin, generatePassword, setPassword, startAdminAuth, strongPassword, type AdminAuth } from "./admin.js";
 import { USER_PATHS, consoleGet, consolePost } from "./console.js";
@@ -181,8 +181,9 @@ async function serve(skipMigrate = false, port = config.PORT) {
                 const url = new URL(req.url, "http://console");
                 const path = url.pathname.slice(CONSOLE_API.length);
                 if (!who.admin && !USER_PATHS.has(path)) return sendJson(res, 403, { reason: "admin only" });
+                if (path === "events" && req.method === "GET") return streamRequests(res);
                 let out;
-                if (req.method === "GET") out = await consoleGet(path, url.searchParams, who.user);
+                if (req.method === "GET") out = await consoleGet(path, url.searchParams, who.user, who.admin);
                 else if (req.method === "POST") {
                     let body: any;
                     try { body = JSON.parse(await readBody(req)); } catch { return sendJson(res, 400, { reason: "bad request body" }); }
@@ -216,12 +217,14 @@ async function serve(skipMigrate = false, port = config.PORT) {
             }
             const now = Date.now();
             const meter = () => [`PAM standing: ${standing(karma, now)}`];
+            const before = { flags: karma.flags.length, kicked: karma.kicked };
+            let body: any;
             const persist = async () => {
                 await saveKarma(claims.sub, karma);
+                await reportKarma(claims.sub, karma, before, body);
                 if (karma.kicked) await kickOff(claims.sub);
             };
 
-            let body: any;
             try {
                 body = JSON.parse(await readBody(req));
             } catch (error) {
@@ -243,13 +246,7 @@ async function serve(skipMigrate = false, port = config.PORT) {
             } catch (error) {
                 return send(res, 400, (error as Error).message);
             }
-            if (reason) {
-                if (illegalAccess(grants, [access.caller, ...access.projects])) {
-                    onSerious(karma, "illegal_access", now);
-                    await persist();
-                }
-                return send(res, 403, reason, meter());
-            }
+            if (reason) return send(res, 403, reason, meter());
             if (body.tool === "memory_read" && access.projects.some(p => p !== access.caller && p !== personal)) {
                 const { projectVisibility } = await import("../hive.js");
                 if (await projectVisibility(access.caller) === "private") return send(res, 403, PRIVATE_PROJECT_MESSAGE, meter());
@@ -319,6 +316,17 @@ function parseVectors(raw: unknown): Map<string, number[]> | string {
         vectors.set(text, vector);
     }
     return vectors;
+}
+
+const HEARTBEAT_MS = 25_000;
+
+function streamRequests(res: ServerResponse) {
+    res.writeHead(200, { "Content-Type": "text/event-stream", "Cache-Control": "no-cache", "X-Accel-Buffering": "no" });
+    res.write(": open\n\n");
+    const send = (event: unknown) => res.write(`event: request\ndata: ${JSON.stringify(event)}\n\n`);
+    const beat = setInterval(() => res.write(": beat\n\n"), HEARTBEAT_MS);
+    requestEvents.on("request", send);
+    res.on("close", () => { clearInterval(beat); requestEvents.off("request", send); });
 }
 
 async function authenticate(key: string, req: IncomingMessage, res: ServerResponse, admin?: AdminAuth) {
@@ -399,8 +407,23 @@ async function kickOff(user: string): Promise<void> {
     await kickUser(user);
 }
 
-function illegalAccess(grants: Grant[], projects: string[]): boolean {
-    return projects.some(p => roleFor(grants, p) === 0);
+async function reportKarma(user: string, karma: KarmaState, before: { flags: number; kicked: boolean }, body: { tool: string; args: any }): Promise<void> {
+    const fresh = karma.flags.slice(before.flags);
+    if (!fresh.length) return;
+    const { secretSafePreview } = await import("../hive.js");
+    const cause = { tool: body.tool, project: body.args?.project_name, posted: await secretSafePreview(body.args) };
+    for (const flag of fresh) {
+        if (flag.kind !== "ban") {
+            await audit("pam-server", "flag", user, { kind: flag.kind, severity: flag.severity, ...cause });
+            continue;
+        }
+        const reason = karma.flags[karma.flags.indexOf(flag) - 1]?.kind ?? "unknown";
+        const until = new Date(karma.banUntil ?? 0).toISOString();
+        await audit("pam-server", "ban", user, { kind: reason, severity: flag.severity, until, ...cause });
+        await addRequest(user, "ban", `${reason} (${flag.severity}) through ${cause.tool} on ${cause.project}; banned until ${until}${karma.kicked ? "; kicked out" : ""}`)
+            .catch(error => console.error(`pam-server ban notification for ${user} failed: ${error instanceof Error ? error.message : error}`));
+    }
+    if (karma.kicked && !before.kicked) await audit("pam-server", "kick", user, { kind: "kick", severity: "serious", bans: karma.bansServed, ...cause });
 }
 
 async function scoreCall(karma: KarmaState, body: { tool: string; args: any }, out: string, isError: boolean, now: number): Promise<string[]> {

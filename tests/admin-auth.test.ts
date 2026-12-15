@@ -2,9 +2,13 @@ import { describe, it, expect, beforeAll, afterAll } from '@jest/globals';
 import { spawn, type ChildProcess } from 'child_process';
 import { createHmac } from 'crypto';
 import { homedir } from 'os';
+import { mkdirSync } from 'fs';
 import path from 'path';
 import { loadKarma, saveKarma } from '../src/server/store.js';
 import { emptyState } from '../src/server/karma.js';
+
+const TEST_HOME = path.resolve('tmp', 'test-home');
+mkdirSync(TEST_HOME, { recursive: true });
 
 const live = process.env.PREST_URL && process.env.PAM_AUTH_DATABASE_URL ? describe : describe.skip;
 
@@ -52,6 +56,8 @@ live('admin sign-in with Better Auth', () => {
         child = spawn('node', [bin], {
             env: {
                 ...process.env,
+                HOME: TEST_HOME,
+                USERPROFILE: TEST_HOME,
                 PORT: String(PORT),
                 PAM_SERVER_KEY: 'k'.repeat(40),
                 PAM_ADMIN_USER: ADMIN,
@@ -168,7 +174,17 @@ live('admin sign-in with Better Auth', () => {
         expect(JSON.parse((await as('/ui/api/console/me')).text)).toMatchObject({ user: name, admin: false, totp: false, banned_until: null });
 
         expect((await as('/ui/api/console/admin/me')).status).toBe(200);
-        expect((await as('/ui/api/console/admin/graph/projects')).status).toBe(200);
+        const listed = await as('/ui/api/console/admin/graph/projects');
+        expect(listed.status).toBe(200);
+        const { memory, code } = JSON.parse(listed.text);
+        for (const p of [...memory, ...code]) expect(['pam-test-user', `personal-${name}`]).toContain(p);
+        const all = JSON.parse((await request('/ui/api/console/admin/graph/projects')).text);
+        expect(all.code.length).toBeGreaterThanOrEqual(code.length);
+        for (const kind of ['memory', 'code']) {
+            expect((await as(`/ui/api/console/admin/graph/${kind}?project=pam-test-user`)).status).toBe(200);
+            expect((await as(`/ui/api/console/admin/graph/${kind}?project=pam-not-granted`)).status).toBe(403);
+            expect((await as(`/ui/api/console/admin/graph/${kind}/nodes?project=pam-not-granted&ids=x`)).status).toBe(403);
+        }
         expect((await as('/ui/api/console/admin/me/token/copy', {})).status).toBe(200);
         for (const path of ['users', 'audit', 'requests', 'settings']) expect((await as(`/ui/api/console/admin/${path}`)).status).toBe(403);
         expect((await as('/ui/api/console/admin/kick', { name: ADMIN })).status).toBe(403);
@@ -267,6 +283,57 @@ live('admin sign-in with Better Auth', () => {
         expect((await as('/ui/api/console/admin/me/request', { message: 'again' })).status).toBe(409);
 
         expect((await request('/ui/api/console/admin/requests/resolve', { id: open[0].id, status: 'done' })).status).toBe(200);
+        await request('/ui/api/console/admin/delete', { name });
+    }, 60000);
+
+    it('logs a server ban with the masked post for the admin and the user, and notifies the admin', async () => {
+        const name = `t-flag-${Date.now()}`;
+        const mine = new Map<string, string>();
+        const as = (route: string, body?: unknown) => request(route, body, true, mine);
+        const added = JSON.parse((await request('/ui/api/console/admin/users', { name, generate: true, grants: [{ project: 'pam-test-user', role: 'rw' }] })).text);
+        await as('/api/auth/sign-in/username', { username: name, password: added.password });
+        await as('/ui/api/console/password', { currentPassword: added.password, newPassword: 'A-user-password-1' });
+
+        expect((await as('/ui/api/console/admin/events')).status).toBe(403);
+        const stream = await fetch(`${BASE}/ui/api/console/admin/events`, { headers: { Origin: BASE, Cookie: [...jar].map(([k, v]) => `${k}=${v}`).join('; ') } });
+        expect(stream.headers.get('content-type')).toBe('text/event-stream');
+        const reader = stream.body!.getReader();
+        const events = (async () => {
+            let seen = '';
+            while (!seen.includes(`"user":"${name}","kind":"ban"`)) seen += new TextDecoder().decode((await reader.read()).value);
+            return seen;
+        })();
+
+        const posted = await fetch(`${BASE}/call`, {
+            method: 'POST',
+            headers: { Authorization: `Bearer ${added.token}`, 'Content-Type': 'application/json', 'X-PAM-Email': 'flag@example.com' },
+            body: JSON.stringify({ tool: 'memory_create', embed_on_server: true, args: { project_name: 'pam-test-user', items: [{ memory_type: 'progress', content: 'aws AKIAABCDEFGHIJKLMNOP' }] } })
+        });
+        expect(await posted.text()).toMatch(/not stored/);
+        expect(await events).toContain('event: request');
+        await reader.cancel();
+
+        const own = JSON.parse((await as('/ui/api/console/admin/me/audit')).text).rows;
+        const ban = own.find((r: any) => r.action === 'ban');
+        expect(ban).toMatchObject({ actor: 'pam-server', target: name, detail: { kind: 'secret_upload', severity: 'serious', tool: 'memory_create', project: 'pam-test-user' } });
+        expect(ban.detail.posted).toContain('AKIA…');
+        expect(ban.detail.posted).not.toContain('AKIAABCDEFGHIJKLMNOP');
+        expect(own.some((r: any) => r.action === 'flag' && r.detail.kind === 'secret_upload')).toBe(true);
+        expect(own.every((r: any) => r.target === name)).toBe(true);
+
+        const forAdmin = JSON.parse((await request(`/ui/api/console/admin/audit?user=${name}`)).text).rows;
+        expect(forAdmin.every((r: any) => r.target === name)).toBe(true);
+        expect(forAdmin.some((r: any) => r.id === ban.id)).toBe(true);
+
+        const note = JSON.parse((await request('/ui/api/console/admin/requests')).text).rows.find((r: any) => r.user_name === name && r.kind === 'ban');
+        expect(note.message).toMatch(/^secret_upload \(serious\) through memory_create on pam-test-user; banned until /);
+        expect((await request('/ui/api/console/admin/requests/resolve', { id: note.id, status: 'dismissed' })).status).toBe(200);
+
+        expect((await as('/ui/api/console/admin/me/request', { kind: 'wrong-ban', id: -1 })).status).toBe(404);
+        expect((await as('/ui/api/console/admin/me/request', { kind: 'wrong-ban', id: ban.id, message: 'that key was a test value' })).status).toBe(200);
+        const report = JSON.parse((await request('/ui/api/console/admin/requests')).text).rows.find((r: any) => r.user_name === name && r.kind === 'wrong-ban');
+        expect(report.message).toMatch(new RegExp(`^Ban #${ban.id}: secret_upload \\(serious\\) through memory_create on pam-test-user, until .+ that key was a test value$`));
+        expect((await request('/ui/api/console/admin/requests/resolve', { id: report.id, status: 'dismissed' })).status).toBe(200);
         await request('/ui/api/console/admin/delete', { name });
     }, 60000);
 });

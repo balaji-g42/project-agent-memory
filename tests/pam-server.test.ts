@@ -14,6 +14,8 @@ import { currentUser, userContext, USER_ID } from '../src/identity.js';
 import { pathToFileURL } from 'url';
 
 const KEY = 'k'.repeat(40);
+const TEST_HOME = path.resolve('tmp', 'test-home');
+mkdirSync(TEST_HOME, { recursive: true });
 
 describe('pam-server auth', () => {
     it('verifies its own tokens and rejects tampering or another key', () => {
@@ -76,6 +78,8 @@ live('pam-server over HTTP', () => {
     const bin = path.resolve('dist', 'server', 'index.js');
     const env = {
         ...process.env,
+        HOME: TEST_HOME,
+        USERPROFILE: TEST_HOME,
         PORT: String(PORT),
         PAM_SERVER_KEY: KEY,
         PAM_ADMIN_USER: 'test-admin',
@@ -224,13 +228,24 @@ live('pam-server over HTTP', () => {
         expect((await call(alice.token, 'memory_read', { project_name: PROJECT, queries: [{}] })).status).toBe(401);
     }, 60000);
 
+    it('refuses a project name without a role but never bans for it', async () => {
+        const frank = issue('test-frank', `${PROJECT}:rw`);
+        for (let i = 0; i < 3; i++) {
+            const wrong = await call(frank.token, 'memory_read', { project_name: 'pam-test-no-role', queries: [{}] });
+            expect(wrong.status).toBe(403);
+            expect(wrong.notice).toMatch(/PAM standing: good/);
+        }
+        expect((await call(frank.token, 'memory_read', { project_name: PROJECT, queries: [{}] })).status).toBe(200);
+    }, 60000);
+
     it('kicks off after 3 bans, moves public memory to the admin, and re-adds with no history', async () => {
         const carol = issue('test-carol', `${PROJECT}:rw`);
         const created = await call(carol.token, 'memory_create', { project_name: PROJECT, items: [{ memory_type: 'progress', content: 'kick-off transfer entry' }] });
         expect(created.status).toBe(200);
         const id = JSON.parse(created.text)[0].id;
         for (let i = 0; i < 3; i++) {
-            expect((await call(carol.token, 'memory_read', { project_name: 'pam-test-no-role', queries: [{}] })).status).toBe(403);
+            const secret = await call(carol.token, 'memory_create', { project_name: PROJECT, items: [{ memory_type: 'progress', content: 'aws AKIAABCDEFGHIJKLMNOP' }] });
+            expect(secret.text).toMatch(/not stored/);
         }
         const cut = await call(carol.token, 'memory_read', { project_name: PROJECT, queries: [{}] });
         expect(cut.status).toBe(401);
@@ -347,7 +362,7 @@ describe('client embedding round trip', () => {
 
 describe('pam-server serve --skip-migrate', () => {
     const bin = path.resolve('dist', 'server', 'index.js');
-    const env = { ...process.env, PREST_URL: 'http://127.0.0.1:9', PORT: '18788', PAM_SERVER_KEY: KEY, PAM_AUTH_DATABASE_URL: '' };
+    const env = { ...process.env, HOME: TEST_HOME, USERPROFILE: TEST_HOME, PREST_URL: 'http://127.0.0.1:9', PORT: '18788', PAM_SERVER_KEY: KEY, PAM_AUTH_DATABASE_URL: '' };
     const start = (args: string[]) => new Promise<string>(resolve => {
         const child = spawn('node', [bin, ...args], { env, stdio: ['ignore', 'ignore', 'pipe'] });
         child.stderr!.on('data', chunk => { if (String(chunk).includes('listening')) { child.kill(); resolve('listening'); } });

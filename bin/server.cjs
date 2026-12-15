@@ -1,6 +1,5 @@
 #!/usr/bin/env node
-const { spawn, spawnSync } = require("child_process");
-const fs = require("fs");
+const { spawn } = require("child_process");
 const os = require("os");
 const path = require("path");
 const { CONFIG_FILE, seedConfig, migrateConfig, answersFrom } = require("./seed-config.cjs");
@@ -11,19 +10,6 @@ const answers = answersFrom(process.env, "PAM_SEED_");
 for (const key of Object.keys(process.env).filter((k) => k.startsWith("PAM_SEED_"))) delete process.env[key];
 if (seedConfig(answers, version)) console.error(`PAM: config written to ${CONFIG_FILE} from the plugin install dialog`);
 else if (migrateConfig(answers)) console.error(`PAM: ${CONFIG_FILE} moved from pREST to PAM-server, old copy kept as config.json.bak`);
-
-const marker = path.join(process.env.CLAUDE_PLUGIN_DATA || os.homedir(), ".pam-npm-version");
-let seen = "";
-try { seen = fs.readFileSync(marker, "utf8").trim(); } catch {}
-if (seen !== version) {
-  spawnSync("npm", ["cache", "clean", "--force"], {
-    cwd: os.homedir(),
-    stdio: "ignore",
-    shell: process.platform === "win32",
-    windowsHide: true,
-  });
-  try { fs.writeFileSync(marker, version); } catch {}
-}
 
 const child = spawn("npx", ["-y", `project-agent-memory@${version}`], {
   cwd: os.homedir(),

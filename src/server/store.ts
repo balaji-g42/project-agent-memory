@@ -1,3 +1,4 @@
+import { EventEmitter } from "node:events";
 import { registerPrestQuery } from "../backends/postgres.js";
 import { execRead, execWrite } from "../backends/prest.js";
 import type { Grant, Role } from "./auth.js";
@@ -45,13 +46,13 @@ const SETUP: Array<[string, string]> = [
         id BIGSERIAL PRIMARY KEY,
         at TIMESTAMPTZ NOT NULL DEFAULT now(),
         user_name TEXT NOT NULL REFERENCES pam_users(name) ON DELETE CASCADE,
-        kind TEXT NOT NULL CHECK (kind IN ('password', 'ban-lift', 'un-kick')),
+        kind TEXT NOT NULL CHECK (kind IN ('password', 'ban-lift', 'un-kick', 'ban', 'wrong-ban')),
         message TEXT NOT NULL DEFAULT '',
         status TEXT NOT NULL DEFAULT 'open' CHECK (status IN ('open', 'done', 'dismissed')),
         resolved_by TEXT,
         resolved_at TIMESTAMPTZ
     )`],
-    ["setup_requests_open", `CREATE UNIQUE INDEX IF NOT EXISTS pam_requests_one_open ON pam_requests (user_name, kind) WHERE status = 'open'`]
+    ["setup_requests_open",`CREATE UNIQUE INDEX IF NOT EXISTS pam_requests_one_open ON pam_requests (user_name, kind) WHERE status = 'open'`]
 ];
 
 const WRITES: Array<[string, string]> = [
@@ -96,7 +97,7 @@ const LIST_USERS = `SELECT u.name, u.created_at, u.email,
 
 const LIST_PROJECTS = `SELECT substr(name, 13) AS project FROM memory_collections WHERE left(name, 12) = 'memory_bank_' ORDER BY 1`;
 
-const LIST_AUDIT = `SELECT id, at, actor, action, target, detail FROM pam_audit ORDER BY id DESC LIMIT 200`;
+const LIST_AUDIT = `SELECT id, at, actor, action, target, detail FROM pam_audit WHERE {{sqlVal "user"}} = '' OR target = {{sqlVal "user"}} ORDER BY id DESC LIMIT 200`;
 
 const MEM_COLUMNS = `SELECT id, payload->>'type' AS type, left(payload->>'content', 400) AS content, payload->>'timestamp' AS ts, payload->>'visibility' AS visibility FROM memory_points`;
 const MEM_NODES = `${MEM_COLUMNS} WHERE collection = {{sqlVal "collection"}} AND payload->>'type' NOT IN ('knowledgeLink', 'projectSettings') AND payload->>'content' NOT LIKE 'Initial placeholder for %' AND ({{sqlVal "type"}} = '' OR payload->>'type' = {{sqlVal "type"}}) AND id > {{sqlVal "after"}} ORDER BY id LIMIT 500`;
@@ -176,8 +177,8 @@ export async function listProjectNames(): Promise<string[]> {
     return (await execRead(LOCATION, "list_projects", {})).map(row => String(row.project));
 }
 
-export async function listAudit(): Promise<Array<Record<string, any>>> {
-    return (await execRead(LOCATION, "list_audit", {})).map(row => ({ ...row, detail: json(row.detail) ?? {} }));
+export async function listAudit(user = ""): Promise<Array<Record<string, any>>> {
+    return (await execRead(LOCATION, "list_audit", { user })).map(row => ({ ...row, detail: json(row.detail) ?? {} }));
 }
 
 export async function getSetting(key: string): Promise<Record<string, unknown>> {
@@ -192,10 +193,13 @@ export async function audit(actor: string, action: string, target: string, detai
     await execWrite(LOCATION, "audit_add", { actor, action, target, detail: JSON.stringify(detail) });
 }
 
-export type RequestKind = "password" | "ban-lift" | "un-kick";
+export type RequestKind = "password" | "ban-lift" | "un-kick" | "ban" | "wrong-ban";
+
+export const requestEvents = new EventEmitter().setMaxListeners(0);
 
 export async function addRequest(user: string, kind: RequestKind, message: string): Promise<void> {
     await execWrite(LOCATION, "request_add", { user, kind, message });
+    requestEvents.emit("request", { user, kind });
 }
 
 export async function listRequests(): Promise<Array<Record<string, any>>> {

@@ -54,6 +54,13 @@ export async function assertNoSecret(...values: unknown[]): Promise<void> {
     }
 }
 
+const SECRET_ANYWHERE = new RegExp(SECRET_PATTERNS.map(p => p.source).join("|"), "gi");
+
+export async function secretSafePreview(value: unknown, max = 500): Promise<string> {
+    const masked = JSON.stringify(value ?? "").replace(SECRET_ANYWHERE, m => `${m.slice(0, 4)}…`);
+    return await looksSecret(masked) ? "content withheld: it looks like a secret" : masked.slice(0, max);
+}
+
 export function stripPrivate(text: string): string {
     const stripped = text.replace(/<private>[\s\S]*?<\/private>/gi, "");
     if (stripped !== text && !stripped.trim()) throw new Error("Content is empty after removing <private> spans; not stored.");
