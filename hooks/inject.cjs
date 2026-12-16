@@ -7,7 +7,7 @@ const JSON_EVENTS = new Set(["SessionStart", "UserPromptSubmit", "PreToolUse", "
 
 const STATE_DIR = path.join(os.homedir(), ".claude", "state");
 const STATE_PREFIX = "pam-";
-const MAX_BLOCKS = 2;
+const MAX_REMINDERS = 2;
 const CONTEXT_TIMEOUT_MS = 20000;
 const RECALL_TIMEOUT_MS = 8000;
 const INDEX_TIMEOUT_MS = 7200000;
@@ -143,6 +143,11 @@ function projectName(cwd) {
     path.basename(root) ||
     "default"
   );
+}
+
+// Project root for naming: the session's launch dir, not wherever the shell has cd'd to.
+function projectRoot(payload) {
+  return process.env.CLAUDE_PROJECT_DIR || payload.cwd || process.cwd();
 }
 
 function today() {
@@ -587,10 +592,11 @@ function migrationNote() {
 }
 
 function onSessionStart(payload) {
+  if (payload.source === "clear") resetTurns(payload);
   const note = setupNote();
   if (note) return note;
   const migrated = migrationNote();
-  const cwd = payload.cwd || process.cwd();
+  const cwd = projectRoot(payload);
   const name = projectName(cwd);
   if (isVault()) {
     ensureProjectNotes(name);
@@ -666,7 +672,7 @@ function writeLeftOff(memoryDir, contextText) {
 function onSessionEnd(payload) {
   const dir = memoryDirOf(payload);
   if (!dir || isVault()) return "";
-  spawn(process.execPath, [__filename, "--left-off", projectName(payload.cwd || process.cwd()), dir], {
+  spawn(process.execPath, [__filename, "--left-off", projectName(projectRoot(payload)), dir], {
     detached: true,
     stdio: "ignore",
     windowsHide: true,
@@ -764,7 +770,7 @@ function takeDelta(payload) {
 }
 
 function promptContext(payload, prompt) {
-  const name = projectName(payload.cwd || process.cwd());
+  const name = projectName(projectRoot(payload));
   const note = CORRECTION.test(prompt) ? correctionNote(name) : "";
   if (prompt.length < MIN_RECALL_PROMPT) return note;
   let recalled;
@@ -778,9 +784,10 @@ function promptContext(payload, prompt) {
 
 function onUserPromptSubmit(payload) {
   const prompt = String(payload.prompt || "").trim();
-  if (isVault()) return "";
+  const commit = commitNote(payload);
+  if (isVault()) return commit ? { hookSpecificOutput: { hookEventName: "UserPromptSubmit", additionalContext: commit } } : "";
   countTurn(payload);
-  const context = promptContext(payload, prompt);
+  const context = [commit, flushNote(payload), promptContext(payload, prompt)].filter(Boolean).join("\n");
   const delta = takeDelta(payload);
   if (!delta) return context;
   return {
@@ -829,7 +836,7 @@ function onPreToolUse(payload) {
   }
   if (isVault()) return "";
   if (fs.existsSync(codeGraphUsedPath(payload))) return "";
-  const name = projectName(payload.cwd || process.cwd());
+  const name = projectName(projectRoot(payload));
   const stats = readCodeStats(name);
   if (!stats || !stats.indexed) {
     const nudged = statePath(`nudged-${safeName(payload.session_id || "default")}`);
@@ -839,7 +846,7 @@ function onPreToolUse(payload) {
       fs.writeFileSync(nudged, "", "utf8");
     } catch {}
     return (
-      `The code graph for ${name} is not indexed. Run code_graph op=index root=${payload.cwd || process.cwd()} now; Grep/Glob/Read are ` +
+      `The code graph for ${name} is not indexed. Run code_graph op=index root=${projectRoot(payload)} now; Grep/Glob/Read are ` +
       "allowed until it finishes, then code_graph op=query comes first."
     );
   }
@@ -947,7 +954,7 @@ function onPostToolUse(payload) {
   }
 
   if (EDIT_TOOLS.has(tool)) {
-    const cwd = payload.cwd || process.cwd();
+    const cwd = projectRoot(payload);
     const name = projectName(cwd);
     const stats = readCodeStats(name);
     if (stats && stats.indexed) startIndex(name, cwd);
@@ -980,14 +987,13 @@ function onPostToolUse(payload) {
   const unpushed = branch ? git(cwd, ["log", "--oneline", "@{u}..HEAD"]) : "";
   if (sha === readLoggedSha(payload)) return "";
 
-  const name = projectName(cwd);
+  const name = projectName(projectRoot(payload));
   if (vault) ensureProjectNotes(name);
   writeSentinel(payload, { sha, subject, project: name, blocks: 0 });
 
   let context = vault
     ? `MANDATORY, NOT ADVISORY: commit ${sha} "${subject}" just landed on '${branch}' in project ` +
-      `'${name}'. You may NOT end this turn until it is recorded in the memory vault. A Stop hook ` +
-      `will block you if you try. Do it now, before any further tool call or reply, by editing ` +
+      `'${name}'. Record it in the memory vault now, before any further tool call or reply, by editing ` +
       `the notes in ${projectDir(name)}:\n` +
       `  - Progress.md: prepend a '## ${today()} - ${subject}' section - five lines max: commit ` +
       `id, scope, verification, push status, what is still open.\n` +
@@ -999,8 +1005,7 @@ function onPostToolUse(payload) {
       `A single Progress.md entry is the normal case.\n\nCommit stat:\n${files}\n`
     :
     `MANDATORY, NOT ADVISORY: commit ${sha} "${subject}" just landed on '${branch}' in project ` +
-    `'${name}'. You may NOT end this turn until it is recorded in memory. A Stop hook will block ` +
-    `you if you try. Do it now, before any further tool call or reply, by calling memory_create ` +
+    `'${name}'. Record it in memory now, before any further tool call or reply, by calling memory_create ` +
     `for project_name '${name}':\n` +
     `  - memory_type "progress": five lines max - commit id, scope, verification, push status, ` +
     `what is still open.\n` +
@@ -1042,73 +1047,56 @@ function onPostToolUseFailure(payload) {
   return "";
 }
 
-function flushTurns(payload) {
+// Never blocks Stop: a block hijacks unattended and scripted runs. The reminder rides on the next prompt.
+function flushNote(payload) {
   const turns = readTurns(payload);
-  if (turns < FLUSH_TURNS || payload.stop_hook_active || isVault()) return "";
+  if (turns <= FLUSH_TURNS) return "";
   resetTurns(payload);
-  return {
-    decision: "block",
-    reason:
-      `PAM flush: ${turns} turns since the last memory write. Before ending, save what settled in this session ` +
-      `and is not in memory yet, with memory_create for project_name '${projectName(payload.cwd || process.cwd())}': ` +
-      "decisions as decisionLog, reusable rules as systemPatterns, finished or blocked work as progress, one idea " +
-      "per entry. If nothing new settled, say so in one line and stop.",
-  };
+  return (
+    `PAM flush: ${turns - 1} turns since the last memory write. Alongside this prompt, save what settled ` +
+    `earlier and is not in memory yet, with memory_create for project_name '${projectName(projectRoot(payload))}': ` +
+    "decisions as decisionLog, reusable rules as systemPatterns, finished or blocked work as progress, one idea " +
+    "per entry. If nothing new settled, skip it without comment and carry on with the prompt."
+  );
 }
 
-function onStop(payload) {
+// Never blocks Stop: an unlogged commit is re-raised on the next prompt, at most MAX_REMINDERS times.
+function commitNote(payload) {
   const pending = readSentinel(payload);
-  if (!pending) return flushTurns(payload);
+  if (!pending) return "";
 
-  const blocks = Number(pending.blocks || 0);
+  const reminders = Number(pending.blocks || 0);
   const { sha = "", subject = "", project = "" } = pending;
-
   const vault = isVault();
 
-  if (blocks >= MAX_BLOCKS) {
+  if (reminders >= MAX_REMINDERS) {
     clearSentinel(payload);
-    if (vault) {
-      return {
-        systemMessage:
-          `Commit ${sha} was never logged to the memory vault after ${MAX_BLOCKS} attempts. ` +
-          "Releasing the turn - log it manually or check whether the vault path is writable.",
-      };
-    }
-    return {
-      systemMessage:
-        `Commit ${sha} was never logged to memory after ${MAX_BLOCKS} attempts. Releasing the ` +
-        "turn - log it manually, check whether the memory MCP server is reachable, or whether " +
-        `the memory bank for project '${project}' exists.`,
-    };
+    return vault
+      ? `Commit ${sha} was never logged to the memory vault after ${MAX_REMINDERS} reminders. Dropping the ` +
+        "reminder - tell the user once, in one line, to log it manually or check whether the vault path is writable."
+      : `Commit ${sha} was never logged to memory after ${MAX_REMINDERS} reminders. Dropping the reminder - ` +
+        "tell the user once, in one line, to log it manually, check whether the memory MCP server is reachable, " +
+        `or whether the memory bank for project '${project}' exists.`;
   }
 
-  pending.blocks = blocks + 1;
+  pending.blocks = reminders + 1;
   writeSentinel(payload, pending);
 
   if (vault) {
-    return {
-      decision: "block",
-      reason:
-        `BLOCKED: commit ${sha} "${subject}" is not recorded in the memory vault. You were told ` +
-        `to log it and did not. Edit ${notePath(project, "Progress.md")} now - five lines max: ` +
-        "the commit id and subject, the files it touched, what it fixes, how it was verified, " +
-        "and whether it is pushed. Prepend it as a new dated section, do not rewrite existing " +
-        "entries. This block clears automatically once the write succeeds. If the vault path is " +
-        "not writable, say so in one line and stop again.",
-    };
+    return (
+      `REMINDER: commit ${sha} "${subject}" is not recorded in the memory vault yet. Alongside this ` +
+      `prompt, edit ${notePath(project, "Progress.md")} - five lines max: the commit id and subject, the ` +
+      "files it touched, what it fixes, how it was verified, and whether it is pushed. Prepend it as a new " +
+      "dated section, do not rewrite existing entries. If the vault path is not writable, say so in one line."
+    );
   }
-
-  return {
-    decision: "block",
-    reason:
-      `BLOCKED: commit ${sha} "${subject}" is not recorded in memory. You were told to log it ` +
-      `and did not. Call memory_create now for project_name '${project}', memory_type ` +
-      `"progress" - five lines max: the commit id and subject, the files it touched, what it ` +
-      "fixes, how it was verified, and whether it is pushed. This block clears automatically " +
-      "once the call succeeds. If the memory MCP server is unreachable, say so in one line and " +
-      "stop again. If it says the memory bank does not exist, ask the user whether to create " +
-      "it and stop; do not create it yourself.",
-  };
+  return (
+    `REMINDER: commit ${sha} "${subject}" is not recorded in memory yet. Alongside this prompt, call ` +
+    `memory_create for project_name '${project}', memory_type "progress" - five lines max: the commit id ` +
+    "and subject, the files it touched, what it fixes, how it was verified, and whether it is pushed. If the " +
+    "memory MCP server is unreachable, say so in one line. If it says the memory bank does not exist, ask the " +
+    "user whether to create it; do not create it yourself."
+  );
 }
 
 const HANDLERS = {
@@ -1118,7 +1106,6 @@ const HANDLERS = {
   PostToolUse: onPostToolUse,
   PostToolUseFailure: onPostToolUseFailure,
   PermissionDenied: onPermissionDenied,
-  Stop: onStop,
   SessionEnd: onSessionEnd,
 };
 
