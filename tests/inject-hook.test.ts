@@ -395,6 +395,28 @@ describe('turn-count flush', () => {
     });
 });
 
+describe('unlogged commit reminder', () => {
+    const sentinel = 'pending-commit-c1.json';
+    const prompt = () => run({ hook_event_name: 'UserPromptSubmit', session_id: 'c1', cwd: project, prompt: 'x' });
+    const context = (out: string) => (out ? JSON.parse(out).hookSpecificOutput?.additionalContext ?? '' : '');
+
+    it('never blocks Stop, reminds on the next two prompts, then drops the reminder', () => {
+        fs.writeFileSync(state(sentinel), JSON.stringify({ sha: 'abc1234', subject: 'fix x', project: projectName, blocks: 0 }));
+        expect(run({ hook_event_name: 'Stop', session_id: 'c1', cwd: project })).toBe('');
+        const first = context(prompt());
+        expect(first).toContain('REMINDER: commit abc1234 "fix x" is not recorded in memory yet');
+        expect(first).toContain(`project_name '${projectName}'`);
+        expect(context(prompt())).toContain('REMINDER: commit abc1234');
+        expect(context(prompt())).toContain('never logged to memory after 2 reminders');
+        expect(exists(sentinel)).toBe(false);
+        expect(context(prompt())).not.toContain('abc1234');
+    });
+
+    it('hooks.json no longer registers a Stop hook', () => {
+        expect(JSON.parse(fs.readFileSync(HOOKS_JSON, 'utf8')).hooks.Stop).toBeUndefined();
+    });
+});
+
 describe('memory delta line', () => {
     const prompt = () => run({ hook_event_name: 'UserPromptSubmit', session_id: 'd1', cwd: project, prompt: 'x' });
 

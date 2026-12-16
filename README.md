@@ -66,7 +66,7 @@ Setup does all of this for you. Install by hand only if you cannot run it; you n
 
 #### Claude Code plugin
 
-Bundles the MCP server, the agent skill, and memory-first session hooks (detects `git commit`, nudges the agent to log it, hard-blocks `Stop` until it does) in one install.
+Bundles the MCP server, the agent skill, and memory-first session hooks (detects `git commit`, nudges the agent to log it, re-reminds on the next prompt until it does) in one install.
 
 The repo is its own marketplace (`balaji-g42`). Inside Claude Code:
 
@@ -102,7 +102,7 @@ claude --plugin-dir ./project-agent-memory
 
 The server, the CLI and the hooks read their settings from `~/mcp/project-agent-memory/config.json` (keys match the environment variables below, e.g. `{"PAM_SERVER_URL": "...", "PAM_TOKEN": "..."}`). A non-empty environment variable overrides the file; defaults apply when neither is set. Validate the manifest any time with `claude plugin validate .`.
 
-Includes: `.mcp.json` (server registration), `skill/` (agent skill), `hooks/` (`SessionStart` / `PostToolUse` / `Stop`), `commands/memory-sync.md` (`/memory-sync`).
+Includes: `.mcp.json` (server registration), `skill/` (agent skill), `hooks/` (`SessionStart` / `UserPromptSubmit` / `PostToolUse`), `commands/memory-sync.md` (`/memory-sync`).
 
 ## Setup
 
@@ -353,8 +353,8 @@ project-agent-memory/
 ├── .claude-plugin/
 │   └── plugin.json           # Plugin manifest (name, skill path, MCP server)
 ├── hooks/
-│   ├── hooks.json            # SessionStart / UserPromptSubmit / PreToolUse / PostToolUse / Stop wiring
-│   └── inject.cjs            # Context injection, prompt recall, code-graph reindex, commit auto-logging + Stop hard-block
+│   ├── hooks.json            # SessionStart / UserPromptSubmit / PreToolUse / PostToolUse wiring
+│   └── inject.cjs            # Context injection, prompt recall, code-graph reindex, commit auto-logging + next-prompt reminders
 ├── commands/
 │   └── memory-sync.md        # /memory-sync
 ├── .mcp.json                 # Plugin's bundled MCP server registration
