@@ -20,7 +20,7 @@ fs.writeFileSync(configFile, '{}');
 function run(payload: Record<string, any>, extra: Record<string, string> = {}): string {
     const env: Record<string, string> = { ...(process.env as Record<string, string>), HOME: home, USERPROFILE: home };
     for (const key of Object.keys(env)) {
-        if (key === 'CLAUDE_PLUGIN_ROOT' || key.startsWith('PAM_') || key === 'MODE') delete env[key];
+        if (key === 'CLAUDE_PLUGIN_ROOT' || key === 'CLAUDE_PROJECT_DIR' || key.startsWith('PAM_') || key === 'MODE') delete env[key];
     }
     const res = spawnSync('node', [HOOK], { input: JSON.stringify(payload), env: { ...env, ...extra }, encoding: 'utf8' });
     return res.stdout;
@@ -358,23 +358,38 @@ describe('recall CLI resolution', () => {
 
 describe('turn-count flush', () => {
     const stop = (extra: Record<string, any> = {}) => run({ hook_event_name: 'Stop', session_id: 't1', cwd: project, ...extra });
+    const prompt = (extra: Record<string, any> = {}, env: Record<string, string> = {}) =>
+        run({ hook_event_name: 'UserPromptSubmit', session_id: 't1', cwd: project, prompt: 'x', ...extra }, env);
+    const context = (out: string) => (out ? JSON.parse(out).hookSpecificOutput?.additionalContext ?? out : '');
 
-    it('counts each prompt and blocks Stop once after 8 turns with no memory write', () => {
-        for (let i = 0; i < 7; i++) run({ hook_event_name: 'UserPromptSubmit', session_id: 't1', cwd: project, prompt: 'x' });
-        expect(fs.readFileSync(state('turns-t1'), 'utf8')).toBe('7');
+    it('never blocks Stop, and adds the flush reminder to the 9th prompt after 8 turns with no memory write', () => {
+        for (let i = 0; i < 8; i++) expect(context(prompt())).not.toContain('PAM flush');
+        expect(fs.readFileSync(state('turns-t1'), 'utf8')).toBe('8');
         expect(stop()).toBe('');
-        run({ hook_event_name: 'UserPromptSubmit', session_id: 't1', cwd: project, prompt: 'x' });
-        const out = JSON.parse(stop());
-        expect(out.decision).toBe('block');
-        expect(out.reason).toContain(`PAM flush: 8 turns since the last memory write`);
-        expect(out.reason).toContain(`project_name '${projectName}'`);
+        const note = context(prompt());
+        expect(note).toContain('PAM flush: 8 turns since the last memory write');
+        expect(note).toContain(`project_name '${projectName}'`);
         expect(exists('turns-t1')).toBe(false);
-        expect(stop()).toBe('');
+        expect(context(prompt())).not.toContain('PAM flush');
     });
 
-    it('a memory write resets the count, and a Stop continuation never blocks', () => {
+    it('names the project from CLAUDE_PROJECT_DIR, not a subfolder the shell moved into', () => {
+        const sub = path.join(project, 'backend');
+        fs.mkdirSync(sub, { recursive: true });
+        fs.writeFileSync(state('turns-t1'), '8');
+        const note = context(prompt({ cwd: sub }, { CLAUDE_PROJECT_DIR: project }));
+        expect(note).toContain(`project_name '${projectName}'`);
+        expect(note).not.toContain("project_name 'backend'");
+    });
+
+    it('a /clear SessionStart resets the count', () => {
+        fs.writeFileSync(state('turns-t1'), '8');
+        run({ hook_event_name: 'SessionStart', session_id: 't1', cwd: project, source: 'clear' });
+        expect(exists('turns-t1')).toBe(false);
+    });
+
+    it('a memory write resets the count', () => {
         fs.writeFileSync(state('turns-t1'), '9');
-        expect(stop({ stop_hook_active: true })).toBe('');
         run({ hook_event_name: 'PostToolUse', session_id: 't1', cwd: project, tool_name: `${PLUGIN_NAMES[0]}memory_create`, tool_input: {} });
         expect(exists('turns-t1')).toBe(false);
     });

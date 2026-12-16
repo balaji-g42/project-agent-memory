@@ -145,6 +145,11 @@ function projectName(cwd) {
   );
 }
 
+// Project root for naming: the session's launch dir, not wherever the shell has cd'd to.
+function projectRoot(payload) {
+  return process.env.CLAUDE_PROJECT_DIR || payload.cwd || process.cwd();
+}
+
 function today() {
   const d = new Date();
   const p = (n) => String(n).padStart(2, "0");
@@ -587,10 +592,11 @@ function migrationNote() {
 }
 
 function onSessionStart(payload) {
+  if (payload.source === "clear") resetTurns(payload);
   const note = setupNote();
   if (note) return note;
   const migrated = migrationNote();
-  const cwd = payload.cwd || process.cwd();
+  const cwd = projectRoot(payload);
   const name = projectName(cwd);
   if (isVault()) {
     ensureProjectNotes(name);
@@ -666,7 +672,7 @@ function writeLeftOff(memoryDir, contextText) {
 function onSessionEnd(payload) {
   const dir = memoryDirOf(payload);
   if (!dir || isVault()) return "";
-  spawn(process.execPath, [__filename, "--left-off", projectName(payload.cwd || process.cwd()), dir], {
+  spawn(process.execPath, [__filename, "--left-off", projectName(projectRoot(payload)), dir], {
     detached: true,
     stdio: "ignore",
     windowsHide: true,
@@ -764,7 +770,7 @@ function takeDelta(payload) {
 }
 
 function promptContext(payload, prompt) {
-  const name = projectName(payload.cwd || process.cwd());
+  const name = projectName(projectRoot(payload));
   const note = CORRECTION.test(prompt) ? correctionNote(name) : "";
   if (prompt.length < MIN_RECALL_PROMPT) return note;
   let recalled;
@@ -780,7 +786,7 @@ function onUserPromptSubmit(payload) {
   const prompt = String(payload.prompt || "").trim();
   if (isVault()) return "";
   countTurn(payload);
-  const context = promptContext(payload, prompt);
+  const context = [flushNote(payload), promptContext(payload, prompt)].filter(Boolean).join("\n");
   const delta = takeDelta(payload);
   if (!delta) return context;
   return {
@@ -829,7 +835,7 @@ function onPreToolUse(payload) {
   }
   if (isVault()) return "";
   if (fs.existsSync(codeGraphUsedPath(payload))) return "";
-  const name = projectName(payload.cwd || process.cwd());
+  const name = projectName(projectRoot(payload));
   const stats = readCodeStats(name);
   if (!stats || !stats.indexed) {
     const nudged = statePath(`nudged-${safeName(payload.session_id || "default")}`);
@@ -839,7 +845,7 @@ function onPreToolUse(payload) {
       fs.writeFileSync(nudged, "", "utf8");
     } catch {}
     return (
-      `The code graph for ${name} is not indexed. Run code_graph op=index root=${payload.cwd || process.cwd()} now; Grep/Glob/Read are ` +
+      `The code graph for ${name} is not indexed. Run code_graph op=index root=${projectRoot(payload)} now; Grep/Glob/Read are ` +
       "allowed until it finishes, then code_graph op=query comes first."
     );
   }
@@ -947,7 +953,7 @@ function onPostToolUse(payload) {
   }
 
   if (EDIT_TOOLS.has(tool)) {
-    const cwd = payload.cwd || process.cwd();
+    const cwd = projectRoot(payload);
     const name = projectName(cwd);
     const stats = readCodeStats(name);
     if (stats && stats.indexed) startIndex(name, cwd);
@@ -980,7 +986,7 @@ function onPostToolUse(payload) {
   const unpushed = branch ? git(cwd, ["log", "--oneline", "@{u}..HEAD"]) : "";
   if (sha === readLoggedSha(payload)) return "";
 
-  const name = projectName(cwd);
+  const name = projectName(projectRoot(payload));
   if (vault) ensureProjectNotes(name);
   writeSentinel(payload, { sha, subject, project: name, blocks: 0 });
 
@@ -1042,23 +1048,22 @@ function onPostToolUseFailure(payload) {
   return "";
 }
 
-function flushTurns(payload) {
+// Never blocks Stop: a block hijacks unattended and scripted runs. The reminder rides on the next prompt.
+function flushNote(payload) {
   const turns = readTurns(payload);
-  if (turns < FLUSH_TURNS || payload.stop_hook_active || isVault()) return "";
+  if (turns <= FLUSH_TURNS) return "";
   resetTurns(payload);
-  return {
-    decision: "block",
-    reason:
-      `PAM flush: ${turns} turns since the last memory write. Before ending, save what settled in this session ` +
-      `and is not in memory yet, with memory_create for project_name '${projectName(payload.cwd || process.cwd())}': ` +
-      "decisions as decisionLog, reusable rules as systemPatterns, finished or blocked work as progress, one idea " +
-      "per entry. If nothing new settled, say so in one line and stop.",
-  };
+  return (
+    `PAM flush: ${turns - 1} turns since the last memory write. Alongside this prompt, save what settled ` +
+    `earlier and is not in memory yet, with memory_create for project_name '${projectName(projectRoot(payload))}': ` +
+    "decisions as decisionLog, reusable rules as systemPatterns, finished or blocked work as progress, one idea " +
+    "per entry. If nothing new settled, skip it without comment and carry on with the prompt."
+  );
 }
 
 function onStop(payload) {
   const pending = readSentinel(payload);
-  if (!pending) return flushTurns(payload);
+  if (!pending) return "";
 
   const blocks = Number(pending.blocks || 0);
   const { sha = "", subject = "", project = "" } = pending;
