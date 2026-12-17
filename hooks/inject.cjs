@@ -811,7 +811,7 @@ function backstop(payload) {
   }
   const target = tool === "Bash" ? input.command : input.file_path || input.path || input.pattern;
   if (typeof target === "string" && SECRET_PATH.test(target)) {
-    return deny("Secret files are off limits: never read, write or print them.");
+    return { hookSpecificOutput: { hookEventName: "PreToolUse", permissionDecision: "ask", permissionDecisionReason: "Secret file access: needs your approval." } };
   }
   return null;
 }
