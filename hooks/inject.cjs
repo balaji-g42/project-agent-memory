@@ -164,7 +164,17 @@ const ACCESS = (prefix, cli) => cli
 Tools: memory_create, memory_read, memory_update, memory_delete, memory_context, memory_graph,
 memory_admin, code_graph. Arguments are the MCP tool arguments as JSON; output is one line of
 JSON; an error exits 1. Pipe long JSON on stdin instead of passing it as an argument. The same
-tools also exist as ${prefix}* MCP tools; use those only when the shell command fails.`
+tools also exist as ${prefix}* MCP tools; use those only when the shell command fails.
+Arguments (every call also takes project_name; ? = optional):
+  memory_create  {items:[{memory_type, content, metadata?, private?, links?:[{to_id, relation}]}]}
+                 relation: fixes|replaces|implements|explains|related
+  memory_read    {queries:[{query_text?, memory_type?, metadata_filter?, limit?, author?, since?}]}
+  memory_update  {items:[{id, content?, metadata?, private?, expected_version?}]}
+  memory_delete  {ids:[id]}
+  memory_context {active_context?:{...}, product_context?:{...}}
+  memory_graph   {op: link|neighbors|unlink, edges?:[{from_id, to_id, relation}], id?, depth?}
+  memory_admin   {op: summarize|history|export|list_projects|..., ids?, memory_types?}
+  code_graph     {op: query|index|stats, query?, depth?, root?}`
   : `exposed as ${prefix}* tools (memory_create, memory_read, ` +
   `memory_update, memory_delete, memory_context, memory_graph, memory_admin, code_graph).`;
 
@@ -691,6 +701,29 @@ function correctionNote(name) {
   );
 }
 
+const THINKING = [
+  ["redteam", /\b(deploy\w*|release\w*|ci pipeline|merge\w*|prs?)\b/i,
+    "list what it touches (data, secrets, access, money, uptime), give at least three concrete ways it fails or is abused, rank by likelihood x damage, give the smallest fix and say plainly if it should not ship"],
+  ["systems-thinking", /\b(update\w*|migrat\w*|roll ?out\w*|move to)\b/i,
+    "list the parts it touches (services, people, data, schedules), the loops and delays between them, the second-order effects a week and a month later, and the one lever plus the side effect to watch"],
+  ["first-principles", /\b(plan\w*|design\w*|rewrit\w*|from scratch)\b/i,
+    "state the goal without naming a solution, list the hard constraints and mark habits, build the simplest answer the constraints allow, then compare it with the current or proposed answer"],
+  ["council", /\b(which|should (we|i)|vs\.?|versus)\b/i,
+    "state the decision and options, one short argument each from the builder, the operator, the user and the skeptic, let each answer the strongest point against it, then pick one and name the concern left open"],
+];
+
+function thinkingNote(name, prompt) {
+  if (prompt.startsWith("/")) return "";
+  const hit = THINKING.find(([, regex]) => regex.test(prompt));
+  if (!hit) return "";
+  const [method, , steps] = hit;
+  return (
+    `This prompt asks for a plan or decision: apply the ${method} method (/pam:${method}) inline before answering, ` +
+    `in a few lines: ${steps}. Save the verdict once with memory_create for project_name '${name}', ` +
+    `memory_type "decisionLog", metadata { "method": "${method}" }. If the prompt is not really a plan or decision, skip this.`
+  );
+}
+
 function dropRepeats(payload, text) {
   const file = statePath(`recalled-${safeName(payload.session_id || "default")}`);
   let seen;
@@ -771,7 +804,7 @@ function takeDelta(payload) {
 
 function promptContext(payload, prompt) {
   const name = projectName(projectRoot(payload));
-  const note = CORRECTION.test(prompt) ? correctionNote(name) : "";
+  const note = [CORRECTION.test(prompt) ? correctionNote(name) : "", thinkingNote(name, prompt)].filter(Boolean).join("\n");
   if (prompt.length < MIN_RECALL_PROMPT) return note;
   let recalled;
   try {
