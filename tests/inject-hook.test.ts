@@ -208,7 +208,12 @@ describe('PreToolUse backstop', () => {
         ['Read', { file_path: '/stack/pgvector/secrets/prest_jwt_key.txt' }],
         ['Read', { file_path: 'D:\\repo\\.env' }],
         ['Bash', { command: 'cat ~/docker-compose/pam-pgtest/secrets/prest_jwt_key.txt' }],
-        ['Bash', { command: 'type alice.token' }],
+        ['Bash', { command: 'type alice.token' }]
+    ])('asks for approval on %s %j', (tool, input) => {
+        expect(decision(pre(tool, input))).toBe('ask');
+    });
+
+    it.each([
         ['mcp__plugin_pam_mem__memory_admin', { op: 'purge', project_name: 'p' }],
         ['mcp__mem__memory_admin', { op: 'delete_collection', project_name: 'p' }]
     ])('denies %s %j', (tool, input) => {
@@ -322,6 +327,20 @@ describe('recall CLI resolution', () => {
         fs.writeFileSync(failing, 'process.stderr.write("noise\\nconnect ECONNREFUSED 127.0.0.1:1\\n"); process.exit(1)');
         fs.writeFileSync(state('cli.json'), JSON.stringify({ version: '9.9.9', path: failing }));
         expect(recall()).toContain('PAM recall failed: connect ECONNREFUSED 127.0.0.1:1');
+    });
+
+    it.each([
+        ['merge PR 5', 'redteam'],
+        ['migrate it', 'systems-thinking'],
+        ['design it', 'first-principles'],
+        ['A vs B', 'council'],
+        ['plan merge', 'redteam']
+    ])('prompt "%s" gets the %s method', (prompt, method) => {
+        expect(recall(prompt)).toContain(`apply the ${method} method`);
+    });
+
+    it.each(['/pam:redteam', 'fix typo', 'airplane'])('prompt "%s" gets no thinking method', (prompt) => {
+        expect(recall(prompt)).not.toContain('apply the');
     });
 
     it('asks for one systemPatterns entry when the prompt is a correction, next to recall', () => {
