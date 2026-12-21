@@ -8,8 +8,8 @@ import { createInterface } from "node:readline";
 import config from "../config.js";
 import { buildFlags } from "../buildFlags.js";
 import { readableContext, userContext } from "../identity.js";
-import { PERSONAL_PREFIX, denied, parseGrants, personalProject, requiredAccess, signUserToken, verifyUserToken } from "./auth.js";
-import { addRequest, addUser, audit, bindEmail, ensureAuthSchema, ensureUser, getSetting, grantsFor, hasEmailColumn, kickUser, loadKarma, requestEvents, revokeToken, saveKarma, userGrants } from "./store.js";
+import { PERSONAL_PREFIX, createRefusal, denied, parseGrants, personalProject, requiredAccess, roleFor, signUserToken, verifyUserToken, type Grant } from "./auth.js";
+import { addRequest, addUser, audit, bindEmail, ensureAuthSchema, ensureUser, getSetting, grantsFor, hasEmailColumn, kickUser, listUsers, loadKarma, requestEvents, revokeToken, saveKarma, userGrants } from "./store.js";
 import { tuning, TUNING_RANGE } from "../constants.js";
 import { AUTH_PATH, changeTempPassword, checkPassword, checkSecondFactor, clearTotp, consoleUser, createLogin, deleteLogin, generatePassword, setPassword, startAdminAuth, strongPassword, type AdminAuth } from "./admin.js";
 import { USER_PATHS, consoleGet, consolePost } from "./console.js";
@@ -246,6 +246,18 @@ async function serve(skipMigrate = false, port = config.PORT) {
             } catch (error) {
                 return send(res, 400, (error as Error).message);
             }
+            const project = access.caller;
+            if (body.tool === "memory_admin" && body.args.op === "create_collection") {
+                const assigned = (await listUsers()).some(u => u.name !== claims.sub && u.roles.some(g => g.project === project));
+                const refused = createRefusal(grants, project, assigned);
+                if (refused) return send(res, 403, refused, meter());
+                const made = await createOwned(claims.sub, project, grants);
+                return send(res, made.status, made.text, meter());
+            }
+            if (reason && roleFor(grants, project) === 0) {
+                const { bankExists } = await import("../hive.js");
+                if (!(await bankExists(project))) reason += `. It has no memory bank yet: after the user confirms the name (case-sensitive), call memory_admin op=create_collection with project_name="${project}"; the creator becomes its admin`;
+            }
             if (reason) return send(res, 403, reason, meter());
             if (body.tool === "memory_read" && access.projects.some(p => p !== access.caller && p !== personal)) {
                 const { projectVisibility } = await import("../hive.js");
@@ -378,6 +390,24 @@ async function sendUiFile(res: ServerResponse, [name, type]: [string, string]): 
         "X-Content-Type-Options": "nosniff"
     });
     res.end(body);
+}
+
+const creating = new Set<string>();
+
+async function createOwned(user: string, project: string, grants: Grant[]): Promise<{ status: number; text: string }> {
+    if (creating.has(project)) return { status: 409, text: `Project ${project} is being created by another call` };
+    creating.add(project);
+    try {
+        const { bankExists } = await import("../hive.js");
+        if (await bankExists(project)) return { status: 422, text: `Memory bank for ${project} already exists. Nothing was changed.` };
+        if (roleFor(grants, project) < roleFor([{ project, role: "admin" }], project)) await ensureUser(user, [{ project, role: "admin" }]);
+        const { createCollection } = await import("../mcp_tools/memoryBankTools.js");
+        const created = await createCollection(project);
+        await audit(user, "create project", project, { role: "admin", visibility: "public" });
+        return { status: 200, text: JSON.stringify({ created }) };
+    } finally {
+        creating.delete(project);
+    }
 }
 
 const personalReady = new Set<string>();

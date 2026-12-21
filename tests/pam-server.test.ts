@@ -9,7 +9,7 @@ import { z } from 'zod';
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
-import { denied, parseGrants, requiredAccess, signUserToken, verifyUserToken } from '../src/server/auth.js';
+import { createRefusal, denied, parseGrants, requiredAccess, signUserToken, verifyUserToken } from '../src/server/auth.js';
 import { currentUser, userContext, USER_ID } from '../src/identity.js';
 import { pathToFileURL } from 'url';
 
@@ -44,11 +44,23 @@ describe('pam-server auth', () => {
         expect(denied(grants, requiredAccess('memory_context', { project_name: 'other', active_context: {} }))).toBe('needs rw on other');
         expect(denied(parseGrants('*:admin'), requiredAccess('memory_admin', { project_name: 'x', op: 'delete_collection' }))).toBeNull();
         expect(denied(grants, requiredAccess('memory_admin', { project_name: 'own', op: 'set_visibility', visibility: 'public' }))).toBe('needs admin on own');
-        expect(denied(grants, requiredAccess('memory_admin', { project_name: 'own', op: 'set_visibility', visibility: 'private' }))).toBeNull();
+        expect(denied(grants, requiredAccess('memory_admin', { project_name: 'own', op: 'set_visibility', visibility: 'private' }))).toBe('needs admin on own');
+        expect(denied(parseGrants('own:admin'), requiredAccess('memory_admin', { project_name: 'own', op: 'set_visibility', visibility: 'private' }))).toBeNull();
         expect(denied(grants, requiredAccess('memory_admin', { project_name: 'own', op: 'create_collection' }))).toBe('needs admin on own');
         expect(() => requiredAccess('code_graph', { project_name: 'own', op: 'index', root: '/' })).toThrow('run it on the client');
         expect(() => requiredAccess('shell', { project_name: 'own' })).toThrow('Unknown tool');
         expect(() => requiredAccess('memory_read', {})).toThrow('project_name is required');
+    });
+
+    it('lets any user create a free name but never a reserved or assigned one', () => {
+        const grants = parseGrants('own:rw,*:r');
+        expect(createRefusal(grants, 'new-repo', false)).toBeNull();
+        expect(createRefusal(grants, 'own', true)).toBeNull();
+        expect(createRefusal(grants, 'theirs', true)).toMatch(/already assigned/);
+        expect(createRefusal(parseGrants('*:admin'), 'theirs', true)).toBeNull();
+        expect(createRefusal(grants, '*', false)).toMatch(/not a valid project name/);
+        expect(createRefusal(grants, ' new-repo', false)).toMatch(/not a valid project name/);
+        expect(createRefusal(grants, 'personal-bob', false)).toMatch(/reserved/);
     });
 
     it('carries the verified user through the MCP in-memory transport, per call', async () => {
@@ -226,6 +238,35 @@ live('pam-server over HTTP', () => {
         expect((await call(alice.token, 'memory_admin', { project_name: PROJECT, op: 'delete_collection' })).status).toBe(403);
         execFileSync('node', [bin, 'token', 'revoke', alice.jti], { env });
         expect((await call(alice.token, 'memory_read', { project_name: PROJECT, queries: [{}] })).status).toBe(401);
+    }, 60000);
+
+    it('makes the creator admin of a new public project and of nothing else', async () => {
+        const OWNED = `pam-test-owned-${Date.now()}`;
+        const grace = issue('test-grace', `${PROJECT}:rw`);
+        const heidi = issue('test-heidi', `${PROJECT}:rw`);
+        const create = (token: string, project_name: string) => call(token, 'memory_admin', { project_name, op: 'create_collection' });
+        const early = await call(grace.token, 'memory_read', { project_name: OWNED, queries: [{}] });
+        expect(early.status).toBe(403);
+        expect(early.text).toContain('op=create_collection');
+        expect((await create(grace.token, OWNED)).status).toBe(200);
+        expect((await create(grace.token, OWNED)).status).toBe(422);
+        expect((await create(heidi.token, OWNED)).status).toBe(403);
+        expect((await create(grace.token, '*')).status).toBe(403);
+        const flip = (token: string, project_name: string) => call(token, 'memory_admin', { project_name, op: 'set_visibility', visibility: 'private' });
+        expect((await flip(grace.token, OWNED)).status).toBe(200);
+        expect((await flip(grace.token, PROJECT)).status).toBe(403);
+        const ivan = issue('test-ivan', `${OWNED}:rw`);
+        expect((await flip(ivan.token, OWNED)).status).toBe(403);
+        const made = await call(ivan.token, 'memory_create', { project_name: OWNED, items: [{ memory_type: 'progress', content: 'entry level switch' }] });
+        const { id } = JSON.parse(made.text)[0];
+        for (const token of [ivan.token, grace.token]) {
+            for (const hidden of [true, false]) {
+                const switched = await call(token, 'memory_update', { project_name: OWNED, items: [{ id, private: hidden }] });
+                expect(switched.status).toBe(200);
+                expect(Boolean(JSON.parse(switched.text)[0].private)).toBe(hidden);
+            }
+        }
+        expect((await call(grace.token, 'memory_admin', { project_name: OWNED, op: 'delete_collection' })).status).toBe(200);
     }, 60000);
 
     it('refuses a project name without a role but never bans for it', async () => {

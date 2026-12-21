@@ -6,7 +6,7 @@ export type Grant = { project: string; role: Role };
 export type Access = { level: Role; projects: string[]; caller: string };
 
 const RANK: Record<Role, number> = { r: 1, rw: 2, admin: 3 };
-const ADMIN_OPS = new Set(["delete_collection", "create_collection", "purge"]);
+const ADMIN_OPS = new Set(["delete_collection", "create_collection", "purge", "set_visibility"]);
 const WRITE_OPS = new Set(["import", "restore"]);
 
 function hmac(key: string, data: string): Buffer {
@@ -52,8 +52,7 @@ export function requiredAccess(tool: string, args: Record<string, any>): Access 
     else if (tool === "memory_context") level = args.product_context || args.active_context ? "rw" : "r";
     else if (tool === "memory_graph") level = op === "neighbors" ? "r" : "rw";
     else if (tool === "memory_admin") {
-        level = ADMIN_OPS.has(op) || (op === "set_visibility" && args.visibility === "public") ? "admin"
-            : WRITE_OPS.has(op) || op === "set_visibility" ? "rw" : "r";
+        level = ADMIN_OPS.has(op) ? "admin" : WRITE_OPS.has(op) ? "rw" : "r";
     }
     else if (tool === "code_graph") {
         if (op === "index" && !Array.isArray(args.nodes)) throw new Error("code_graph op=index reads the server's disk; run it on the client");
@@ -75,6 +74,13 @@ export function personalProject(user: string): string {
 export function roleFor(grants: Grant[], project: string): number {
     const personal = project.startsWith(PERSONAL_PREFIX);
     return Math.max(0, ...grants.filter(g => g.project === project || (g.project === "*" && (!personal || g.role === "admin"))).map(g => RANK[g.role]));
+}
+
+export function createRefusal(grants: Grant[], project: string, assignedToOthers: boolean): string | null {
+    if (project === "*" || project !== project.trim() || project.length > 200) return `"${project}" is not a valid project name`;
+    if (project.startsWith(PERSONAL_PREFIX)) return `${PERSONAL_PREFIX}* names are reserved for personal memory`;
+    const holds = grants.some(g => g.project === project) || roleFor(grants, project) >= RANK.admin;
+    return assignedToOthers && !holds ? `project ${project} is already assigned to other users; ask the PAM-server admin for a role on it` : null;
 }
 
 export function denied(grants: Grant[], access: Access): string | null {

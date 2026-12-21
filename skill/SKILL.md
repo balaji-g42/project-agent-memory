@@ -132,7 +132,7 @@ Relate entries to each other and walk those relations. Use it when the connectio
 { "project_name": "my-app", "op": "export" }
 ```
 
-`export` dumps the bank as markdown, `import` (with `markdown`) reads that same format back, `summarize` (with `content`) condenses a long text before you store it, `delete_collection` permanently deletes the whole memory bank (and its archive) for a project, `create_collection` creates an empty one; both need the admin. `verify` (with `ids`) recomputes each entry's hash chain over its history and reports `broken` versions. Hive ops: `list_projects`, `set_visibility`, `list_archive`, `restore`, `purge`, `history` - see Hive memory below.
+`export` dumps the bank as markdown, `import` (with `markdown`) reads that same format back, `summarize` (with `content`) condenses a long text before you store it, `delete_collection` permanently deletes the whole memory bank (and its archive) for a project, which needs `admin` on the project, and `create_collection` creates an empty public one for a new project name: confirm the name with the user first. Through a PAM-server any user can create one and becomes its admin. `verify` (with `ids`) recomputes each entry's hash chain over its history and reports `broken` versions. Hive ops: `list_projects`, `set_visibility`, `list_archive`, `restore`, `purge`, `history` - see Hive memory below.
 
 ### code_graph
 
@@ -173,7 +173,7 @@ Every project's memory is public to other agents unless marked private. Use it t
 - An update that cuts an entry by more than half and adds no new words is refused; pass `force: true` on that item when the cut is intended. `<private>...</private>` spans are removed from content before it is stored.
 - Update another project's entry: pass `expected_version` (from the `version` you read). A mismatch returns a conflict naming the current version: re-read, merge, retry. The old version is kept for the owner as `previous` and in `history`.
 - Delete another project's entry: it is archived. The owner restores it with `memory_admin` `op: "restore"`; only the admin (`PAM_ADMIN_USER`) can remove it for good with `op: "purge"`. Use `list_archive` and `history` (with `ids`) to inspect.
-- Privacy: set `private: true` on a `memory_create`/`memory_update` item to hide it from other projects. `memory_admin` `op: "set_visibility"` with `visibility: "private"|"public"` sets the project default; an entry's own `private` flag wins over it. Only the owning project can change visibility, and making a project public needs the admin. To mark many entries, send an array of items.
+- Privacy: set `private: true` on a `memory_create`/`memory_update` item to hide it from other projects. `memory_admin` `op: "set_visibility"` with `visibility: "private"|"public"` sets the project default; an entry's own `private` flag wins over it. Only the owning project can change visibility, `rw` is enough to switch a single entry, and switching the project default either way needs `admin` on the project. To mark many entries, send an array of items.
 - Secrets: never store secrets, tokens, passwords or keys in memory; keep them in a vault. A write that looks like a secret is rejected ("Content looks like a secret; not stored"); the scan is a backstop and misses some. If you find a secret already stored, mark that entry `private` and tell the user.
 - Your own agent always sees everything in its own project, private or not.
 
