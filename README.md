@@ -130,6 +130,7 @@ The tables (`memory_collections`, `memory_points`, `pam_users`, `pam_roles`, `pa
 For a team, run PAM-server in front of pREST (the `pam-server` service in the same compose file). Only PAM-server holds `PREST_JWT_KEY`. Each user gets a token, and PAM-server checks their project role on every call.
 
 - Issue a token: `docker compose exec pam-server node dist/server/index.js user add alice --projects my-app:rw,docs:r`. Roles are `r`, `rw` and `admin`; `*` means every project.
+- Own projects: any user with a key can create a memory bank for a new project name and becomes `admin` of that project only. Names that exist, are assigned to other users or start with `personal-` are refused.
 - Revoke it: `docker compose exec pam-server node dist/server/index.js token revoke <jti>`.
 - Client: `npx project-agent-memory setup --target pam-server --pam-server-url https://pam.example.com --pam-token <key>`. mem then forwards every call to PAM-server and holds no pREST key.
 - `code_graph` is open to every verified user on any project.
@@ -232,9 +233,9 @@ Edges are stored in the same collection as ordinary points of type `knowledgeLin
 - `export` - optional `memory_types`. Returns the memory bank as markdown.
 - `import` - `markdown` in this server's own export format. Returns `{ imported, errors, timestamp }`.
 - `summarize` - `content`. Returns a condensed version, for shrinking a long text before storing it.
-- `create_collection` - creates an empty memory bank for `project_name`. Every other tool returns an error instead of creating a missing bank, so the model confirms the name with the user first. Set `AUTO_CREATE_COLLECTIONS=true` to restore implicit creation. Errors if the bank already exists.
+- `create_collection` - creates an empty memory bank for `project_name`. Every other tool returns an error instead of creating a missing bank, so the model confirms the name with the user first. Set `AUTO_CREATE_COLLECTIONS=true` to restore implicit creation. Errors if the bank already exists. New banks are public; through a PAM-server the creator becomes the project's admin.
 - `list_projects` - the other projects whose memory you can see.
-- `set_visibility` - `visibility` `public` | `private`, the project default (an entry's own `private` flag wins).
+- `set_visibility` - `visibility` `public` | `private`, the project default (an entry's own `private` flag wins). Through a PAM-server both directions need `admin` on the project; `rw` is enough to switch a single entry with `private` on `memory_update`.
 - `list_archive` / `history` / `restore` / `purge` - inspect and manage archived and superseded entries (`ids` for the last three).
 - `delete_collection` - permanently deletes the entire memory bank (collection, archive and all its points) for `project_name`. No confirmation step - irreversible.
 

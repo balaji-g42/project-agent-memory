@@ -208,7 +208,8 @@ describe('PreToolUse backstop', () => {
         ['Read', { file_path: '/stack/pgvector/secrets/prest_jwt_key.txt' }],
         ['Read', { file_path: 'D:\\repo\\.env' }],
         ['Bash', { command: 'cat ~/docker-compose/pam-pgtest/secrets/prest_jwt_key.txt' }],
-        ['Bash', { command: 'type alice.token' }]
+        ['Bash', { command: 'type alice.token' }],
+        ['mcp__plugin_pam_mem__memory_admin', { op: 'create_collection', project_name: 'p' }]
     ])('asks for approval on %s %j', (tool, input) => {
         expect(decision(pre(tool, input))).toBe('ask');
     });

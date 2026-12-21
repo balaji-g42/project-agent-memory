@@ -830,7 +830,7 @@ function onUserPromptSubmit(payload) {
 }
 
 const SECRET_PATH = /(^|[\\/\s"'=])(\.env(\.[\w-]+)?|[\w.-]*\.token|secrets[\\/][^\s"']+|[\w.-]*(jwt_key|server_key|password)[\w.-]*\.txt)(?=$|[\s"';|)])/i;
-const ADMIN_OP = /^(delete_collection|create_collection|purge)$/;
+const ADMIN_OP = /^(delete_collection|purge)$/;
 
 function deny(reason) {
   return { hookSpecificOutput: { hookEventName: "PreToolUse", permissionDecision: "deny", permissionDecisionReason: reason } };
@@ -841,6 +841,9 @@ function backstop(payload) {
   const input = payload.tool_input || {};
   if (/memory_admin$/.test(tool) && ADMIN_OP.test(input.op || "")) {
     return deny(`memory_admin op=${input.op} is an admin operation. Ask the user to run it with an admin token.`);
+  }
+  if (/memory_admin$/.test(tool) && input.op === "create_collection") {
+    return { hookSpecificOutput: { hookEventName: "PreToolUse", permissionDecision: "ask", permissionDecisionReason: `Create a new public memory collection for project "${input.project_name}"? Check the name; it is case-sensitive.` } };
   }
   const target = tool === "Bash" ? input.command : input.file_path || input.path || input.pattern;
   if (typeof target === "string" && SECRET_PATH.test(target)) {
