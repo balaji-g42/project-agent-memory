@@ -214,6 +214,16 @@ describe('PreToolUse backstop', () => {
         expect(decision(pre(tool, input))).toBe('ask');
     });
 
+    it('stops asking for a secret path once a run of it was approved', () => {
+        const read = { file_path: path.join(project, '.env') };
+        expect(decision(pre('Read', read))).toBe('ask');
+        run({ hook_event_name: 'PostToolUse', session_id: 's5', cwd: project, tool_name: 'Read', tool_input: read });
+        expect(pre('Read', read)).not.toContain('"ask"');
+        expect(decision(pre('Bash', { command: 'cat .env' }))).toBeUndefined();
+        expect(decision(pre('Bash', { command: 'cat .env other/.env' }))).toBe('ask');
+        expect(decision(pre('Read', { file_path: path.join(project, 'sub', '.env') }))).toBe('ask');
+    });
+
     it.each([
         ['mcp__plugin_pam_mem__memory_admin', { op: 'purge', project_name: 'p' }],
         ['mcp__mem__memory_admin', { op: 'delete_collection', project_name: 'p' }]

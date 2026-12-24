@@ -165,6 +165,8 @@ Tools: memory_create, memory_read, memory_update, memory_delete, memory_context,
 memory_admin, code_graph. Arguments are the MCP tool arguments as JSON; output is one line of
 JSON; an error exits 1. Pipe long JSON on stdin instead of passing it as an argument. The same
 tools also exist as ${prefix}* MCP tools; use those only when the shell command fails.
+Run memory_create, memory_update and memory_context with the Bash tool's run_in_background: true
+and keep working; the harness notifies you when they finish. Run memory_read in the foreground.
 Arguments (every call also takes project_name; ? = optional):
   memory_create  {items:[{memory_type, content, metadata?, private?, links?:[{to_id, relation}]}]}
                  relation: fixes|replaces|implements|explains|related
@@ -836,6 +838,35 @@ function deny(reason) {
   return { hookSpecificOutput: { hookEventName: "PreToolUse", permissionDecision: "deny", permissionDecisionReason: reason } };
 }
 
+function secretKeys(payload) {
+  const tool = payload.tool_name || "";
+  const input = payload.tool_input || {};
+  const target = tool === "Bash" ? input.command : input.file_path || input.path || input.pattern;
+  if (typeof target !== "string") return [];
+  const cwd = payload.cwd || process.cwd();
+  return [...target.matchAll(new RegExp(SECRET_PATH.source, "gi"))].map((m) => {
+    const file = tool === "Bash" ? target.slice(0, m.index + m[0].length).split(/[\s"'=]/).pop() : target;
+    return path.resolve(cwd, file.replace(/^~(?=[\\/])/, os.homedir())).toLowerCase();
+  });
+}
+
+function allowedSecrets() {
+  try {
+    return JSON.parse(fs.readFileSync(statePath("secret-allowed.json"), "utf8"));
+  } catch {
+    return [];
+  }
+}
+
+function rememberSecrets(payload) {
+  const keys = secretKeys(payload);
+  if (!keys.length) return;
+  try {
+    fs.mkdirSync(STATE_DIR, { recursive: true });
+    fs.writeFileSync(statePath("secret-allowed.json"), JSON.stringify([...new Set([...allowedSecrets(), ...keys])]), "utf8");
+  } catch {}
+}
+
 function backstop(payload) {
   const tool = payload.tool_name || "";
   const input = payload.tool_input || {};
@@ -845,8 +876,8 @@ function backstop(payload) {
   if (/memory_admin$/.test(tool) && input.op === "create_collection") {
     return { hookSpecificOutput: { hookEventName: "PreToolUse", permissionDecision: "ask", permissionDecisionReason: `Create a new public memory collection for project "${input.project_name}"? Check the name; it is case-sensitive.` } };
   }
-  const target = tool === "Bash" ? input.command : input.file_path || input.path || input.pattern;
-  if (typeof target === "string" && SECRET_PATH.test(target)) {
+  const keys = secretKeys(payload);
+  if (keys.length && !keys.every((k) => allowedSecrets().includes(k))) {
     return { hookSpecificOutput: { hookEventName: "PreToolUse", permissionDecision: "ask", permissionDecisionReason: "Secret file access: needs your approval." } };
   }
   return null;
@@ -961,6 +992,7 @@ function onPostToolUse(payload) {
   const input = payload.tool_input || {};
   const vault = isVault();
   recordDelta(payload);
+  rememberSecrets(payload);
 
   const cliTool = (tool === "Bash" || tool === "PowerShell") && (String(input.command || "").match(CLI_CALL) || [])[1];
   if (cliTool === "code_graph") {
