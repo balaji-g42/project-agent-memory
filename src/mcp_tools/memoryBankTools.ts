@@ -37,6 +37,7 @@ import {
 } from "../hive.js";
 import { currentUser, withChain } from "../identity.js";
 import { route } from "../router.js";
+import { KEYWORD_POOL, RERANK_POOL, rerank, rerankOn } from "../rerank.js";
 
 interface ReadFilters {
     author?: string;
@@ -291,9 +292,29 @@ function toQueryResult(point: { id: string | number; score?: number; payload?: R
     };
 }
 
-async function queryMemory(projectName: string, queryText: string, memoryType: string | null = null, topK: number = 5, metadataFilter: Record<string, any> | null = null, filters: ReadFilters = {}): Promise<QueryResult[]> {
+async function searchPoints(collection: string, vector: number[], keywords: string | null, limit: number, filter: any) {
+    const [{ points }, matched] = await Promise.all([
+        client.query(collection, { with_payload: true, query: vector, limit, filter }),
+        keywords
+            ? client.searchText(collection, { text: keywords, query: vector, limit: KEYWORD_POOL, filter }).catch(err => {
+                console.error(`Keyword search failed, using vector search only: ${(err as Error).message}`);
+                return { points: [] };
+            })
+            : { points: [] }
+    ]);
+    const seen = new Set(points.map(point => point.id));
+    return [...points, ...matched.points.filter(point => !seen.has(point.id))];
+}
+
+async function rankedMemory(projectName: string, queryText: string, memoryType: string | null, limit: number, metadataFilter: Record<string, any> | null, filters: ReadFilters): Promise<QueryResult[]> {
+    const wide = await rerankOn();
+    const hits = await queryMemory(projectName, queryText, memoryType, limit, metadataFilter, filters, wide);
+    return wide ? rerank(queryText, hits, limit) : hits;
+}
+
+async function queryMemory(projectName: string, queryText: string, memoryType: string | null = null, topK: number = 5, metadataFilter: Record<string, any> | null = null, filters: ReadFilters = {}, wide = false): Promise<QueryResult[]> {
     // Check cache first
-    const cacheKey = cacheKeys.query(projectName, queryText, memoryType || undefined, topK) + (metadataFilter ? `:${JSON.stringify(metadataFilter)}` : "") + (filters.author || filters.since ? `:${JSON.stringify(filters)}` : "");
+    const cacheKey = cacheKeys.query(projectName, queryText, memoryType || undefined, topK) + (wide ? ":wide" : "") + (metadataFilter ? `:${JSON.stringify(metadataFilter)}` : "") + (filters.author || filters.since ? `:${JSON.stringify(filters)}` : "");
     const cachedResult = cacheUtils.getCached(queryCache, cacheKey);
     if (cachedResult) {
         return cachedResult;
@@ -310,17 +331,13 @@ async function queryMemory(projectName: string, queryText: string, memoryType: s
     if (memoryType) mustFilter.push({ key: "type", match: { value: memoryType } });
     mustFilter.push(...metadataFilterClauses(metadataFilter), ...authorClauses(filters.author), ...sinceClauses(filters.since));
 
-    const search = (must: any[]) => client.query(collectionName, {
-        with_payload: true,
-        query: vector,
-        limit: topK,
-        filter: { must, must_not: [{ key: "type", match: { value: SETTINGS_TYPE } }, expiredClause()] }
-    });
+    const search = (must: any[]) => searchPoints(collectionName, vector, wide ? queryText : null, wide ? Math.max(topK, RERANK_POOL) : topK,
+        { must, must_not: [{ key: "type", match: { value: SETTINGS_TYPE } }, expiredClause()] });
     const span: { from?: string; to?: string } = filters.since ? {} : route(queryText);
     const windowed = span.from
-        ? (await search([...mustFilter, { key: "timestamp", range: { gte: span.from, ...(span.to ? { lte: new Date(Date.parse(span.to) - 1).toISOString() } : {}) } }])).points
+        ? await search([...mustFilter, { key: "timestamp", range: { gte: span.from, ...(span.to ? { lte: new Date(Date.parse(span.to) - 1).toISOString() } : {}) } }])
         : [];
-    const results = windowed.length ? windowed : (await search(mustFilter)).points;
+    const results = windowed.length ? windowed : await search(mustFilter);
 
     const formattedResults: QueryResult[] = results.map((hit: any) => toQueryResult(hit));
 
@@ -415,11 +432,12 @@ async function searchHive(caller: string, targets: string[], q: HiveQuery): Prom
     const limit = Math.min(q.limit ?? tuning.hiveDefaultLimit, tuning.hiveMaxLimit);
     const minScore = (config.DISTANCE_METRIC || "Cosine") === "Cosine" ? minScoreForHeat(q.heat ?? tuning.defaultHeat) : -Infinity;
     const vector = q.query_text ? (await getCachedEmbeddings([q.query_text], "query"))[0] : null;
+    const wide = Boolean(q.query_text) && await rerankOn();
 
     const perProject = await Promise.all(projects.map(async (project): Promise<QueryResult[]> => {
         if (project === caller) {
             const own = q.query_text
-                ? await queryMemory(project, q.query_text, q.memory_type ?? null, limit, q.metadata_filter ?? null, { author: q.author, since: q.since })
+                ? await queryMemory(project, q.query_text, q.memory_type ?? null, limit, q.metadata_filter ?? null, { author: q.author, since: q.since }, wide)
                 : await listMemory(project, q.memory_type ?? null, limit, q.metadata_filter ?? null, { author: q.author, since: q.since });
             return own.map(r => ({ ...r, project }));
         }
@@ -434,7 +452,7 @@ async function searchHive(caller: string, targets: string[], q: HiveQuery): Prom
         const filter = foreignFilter(project, visibility, extra);
         filter.must_not.push(expiredClause());
         if (vector) {
-            const { points } = await client.query(bankName(project), { query: vector, limit, filter, with_payload: true });
+            const points = await searchPoints(bankName(project), vector, wide ? q.query_text! : null, wide ? Math.max(limit, RERANK_POOL) : limit, filter);
             return points
                 .filter(hit => hit.score >= minScore && isVisibleToForeign(hit.payload, visibility))
                 .map(hit => toQueryResult(hit, project));
@@ -447,6 +465,7 @@ async function searchHive(caller: string, targets: string[], q: HiveQuery): Prom
     }));
 
     const merged = perProject.flat();
+    if (wide) return rerank(q.query_text!, merged, limit);
     return (vector
         ? merged.sort((a, b) => b.score - a.score)
         : merged.sort((a, b) => String(b.timestamp).localeCompare(String(a.timestamp)))
@@ -1429,6 +1448,7 @@ function entriesToStructuredObject(entries: Array<{ heading: string; content: st
 export {
     logMemory,
     queryMemory,
+    rankedMemory,
     getCachedEmbeddings,
     listMemory,
     logMemoryChunked,

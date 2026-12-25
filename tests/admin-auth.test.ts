@@ -1,4 +1,5 @@
 import { describe, it, expect, beforeAll, afterAll } from '@jest/globals';
+import { describeWith } from './needs.js';
 import { spawn, type ChildProcess } from 'child_process';
 import { createHmac } from 'crypto';
 import { homedir } from 'os';
@@ -10,7 +11,7 @@ import { emptyState } from '../src/server/karma.js';
 const TEST_HOME = path.resolve('tmp', 'test-home');
 mkdirSync(TEST_HOME, { recursive: true });
 
-const live = process.env.PREST_URL && process.env.PAM_AUTH_DATABASE_URL ? describe : describe.skip;
+const live = describeWith(process.env.PREST_URL && process.env.PAM_AUTH_DATABASE_URL, 'PREST_URL and PAM_AUTH_DATABASE_URL');
 
 function totp(secret: string, at = Date.now()): string {
     const alphabet = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ234567';

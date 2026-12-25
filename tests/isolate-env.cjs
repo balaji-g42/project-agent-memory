@@ -11,6 +11,7 @@ for (const key of ['PREST_URL', 'PAM_AUTH_DATABASE_URL']) {
 }
 
 if (!process.env.ONNX_MODEL_CACHE_DIR) process.env.ONNX_MODEL_CACHE_DIR = path.join(homedir(), 'mcp', 'project-agent-memory', 'models');
+if (!process.env.RERANK) process.env.RERANK = 'off';
 const home = path.resolve('tmp', 'test-home');
 mkdirSync(home, { recursive: true });
 process.env.HOME = home;

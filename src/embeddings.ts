@@ -1,5 +1,6 @@
 import config from "./config.js";
 import OnnxProvider from "./embeddings/onnx.js";
+import SharedOnnxProvider from "./embeddings/shared.js";
 import OpenAICompatibleProvider from "./embeddings/openaiCompatible.js";
 import GeminiVertexProvider from "./embeddings/geminiVertex.js";
 import OpenRouterProvider from "./embeddings/openrouter.js";
@@ -10,6 +11,7 @@ const SUPPORTED_PROVIDERS = ["onnx", "openai", "gemini", "openrouter"] as const;
 
 let embeddingProvider: EmbeddingProviderBase | undefined;
 let clientVectors: ClientVectorProvider | undefined;
+const sharedOnnx = new SharedOnnxProvider(localEmbeddingProvider);
 
 function useClientVectors(): void {
     clientVectors = new ClientVectorProvider();
@@ -48,7 +50,8 @@ function localEmbeddingProvider(): EmbeddingProviderBase {
 }
 
 function getEmbeddingProvider(): EmbeddingProviderBase {
-    return clientVectors ?? localEmbeddingProvider();
+    if (clientVectors) return clientVectors;
+    return config.EMBEDDING_PROVIDER.toLowerCase() === "onnx" ? sharedOnnx : localEmbeddingProvider();
 }
 
 type EmbedKind = "query" | "document";

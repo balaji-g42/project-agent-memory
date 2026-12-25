@@ -191,12 +191,32 @@ The full environment-variable reference, including the Postgres table, is in [`s
 
 | Provider | Notes |
 |----------|-------|
-| `onnx` (default) | In-process CPU inference. `nomic-ai/nomic-embed-text-v1.5`, 768 dims, ~140MB at `q8`, downloaded once from this repo's `model-nomic-embed-text-v1.5` release into `~/mcp/project-agent-memory/models` so `npx` runs reuse it |
+| `onnx` (default) | CPU inference in the [local model server](#local-model-server). `nomic-ai/nomic-embed-text-v1.5`, 768 dims, ~140MB at `q8`, downloaded once from this repo's `model-nomic-embed-text-v1.5` release into `~/mcp/project-agent-memory/models` so `npx` runs reuse it |
 | `openai` | Any endpoint speaking `/v1/embeddings`. Set `OPENAI_BASE_URL`; for Ollama use `http://localhost:11434/v1` |
 | `gemini` | Requires `GEMINI_API_KEY` |
 | `openrouter` | Requires `OPENROUTER_API_KEY` |
 
 An unrecognized `EMBEDDING_PROVIDER` is a startup error.
+
+### Reranker
+
+`memory_read` with `query_text` and the automatic recall take the 20 closest entries plus up to 10 keyword matches. The client then reorders them with [`ettin-reranker-68m-v1`](https://huggingface.co/cross-encoder/ettin-reranker-68m-v1) on its own CPU and keeps the best ones. The `score` of each entry is still the vector similarity, so scores may not run from high to low.
+
+- The model (74 MB) downloads in the background when the local model server starts, from this repo's `model-ettin-reranker-68m-v1` release. Until it is there, or if reranking fails or takes over 2.5 seconds, results keep the vector search order.
+- It reads the first 400 characters of each entry.
+- Set `RERANK=off` on a slow machine to turn it off. Searches in the Console are not reranked.
+- PAM-server must run `migrate` once for keyword search. An older PAM-server ignores the reranker.
+
+### Local model server
+
+The embedding model and the reranker run in one background process per computer, shared by every Claude Code window, the recall hook and the CLI.
+
+- The plugin starts it at session start if it is not running, and tries up to 3 times. If it fails, Claude is told that re-ranking is disabled for the session; search still works, and the client loads the embedding model itself.
+- Any client that finds it down starts it again.
+- It stops about a minute after the last window closes. A crashed window counts as closed.
+- Both models together use 400 to 500 MB of memory. They load on the first search and are freed after 5 minutes without use.
+- It listens on a named pipe (Windows) or a Unix socket, never on a network port. Its log is `~/mcp/project-agent-memory/model-server.log`.
+- `project-agent-memory-cli models` starts it if needed and prints its state.
 
 ## Tools
 

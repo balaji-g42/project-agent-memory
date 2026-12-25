@@ -49,9 +49,18 @@ async function call(tool: string, json: string): Promise<string> {
     try { return JSON.stringify(JSON.parse(out)); } catch { return out; }
 }
 
+async function models(): Promise<string> {
+    const { startModelServer, usesModelServer } = await import("./modelClient.js");
+    return JSON.stringify(usesModelServer() ? await startModelServer() : { rerank: "off" });
+}
+
 async function main() {
     const [command, projectName, arg] = process.argv.slice(2);
-    if (!projectName) throw new Error("Usage: project-agent-memory-cli <recall|context|index|stats> <project_name> [root]\n       project-agent-memory-cli call <tool_name> ['<json arguments>' | stdin]\n       project-agent-memory-cli upgrade --all [--dry-run] [--private a,b]");
+    if (command === "models") {
+        process.stdout.write(await models());
+        return;
+    }
+    if (!projectName) throw new Error("Usage: project-agent-memory-cli <recall|context|index|stats> <project_name> [root]\n       project-agent-memory-cli call <tool_name> ['<json arguments>' | stdin]\n       project-agent-memory-cli upgrade --all [--dry-run] [--private a,b]\n       project-agent-memory-cli models");
 
     if (command === "call") {
         process.stdout.write(await call(projectName, arg ?? await readStdin()));
