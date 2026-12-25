@@ -8,10 +8,7 @@
         "PREST_JWT_KEY": "",
         "EMBEDDING_PROVIDER": "onnx",
         "EMBEDDING_MODEL": "nomic-ai/nomic-embed-text-v1.5",
-        "VECTOR_DIM": "768",
-        "SUMMARIZER_PROVIDER": "openrouter",
-        "SUMMARIZER_MODEL": "openai/gpt-oss-20b:free",
-        "OPENROUTER_API_KEY": "your-openrouter-api-key-here"
+        "VECTOR_DIM": "768"
       }
     }
   }

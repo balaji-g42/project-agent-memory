@@ -119,7 +119,7 @@ Eight tools, all taking `project_name`:
 | `memory_delete` | Delete entries by id: permanent in your own project, archived in another |
 | `memory_context` | Read, and optionally patch, product context / active context / system patterns |
 | `memory_graph` | `link` / `neighbors` / `unlink` - typed edges between entries and traversal over them |
-| `memory_admin` | `export` / `import` / `summarize`, collection ops, hive ops (`list_projects`, `set_visibility`, `list_archive`, `restore`, `purge`, `history`, `verify`) |
+| `memory_admin` | `export` / `import`, collection ops, hive ops (`list_projects`, `set_visibility`, `list_archive`, `restore`, `purge`, `history`, `verify`) |
 | `code_graph` | `query` / `index` / `stats` - code structure graph (symbols, callers, callees) of a repo |
 
 The four CRUD tools take arrays, so a single write and a batch write are the same call.

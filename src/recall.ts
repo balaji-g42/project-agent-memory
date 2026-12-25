@@ -50,7 +50,7 @@ export async function context(projectName: string): Promise<string> {
     const over = CAPPED_TYPES.filter((t) => (counts[t] ?? 0) > TYPE_CAP);
     const capNote = over.length
         ? `Over cap: ${over.map((t) => `${t} has ${counts[t]} entries`).join(", ")} (cap ${TYPE_CAP}). Suggest this once to the user: ` +
-          "condense the oldest entries of that type with memory_admin op=summarize into one entry, then delete the originals.\n"
+          "condense the oldest entries of that type into one entry, then delete the originals.\n"
         : "";
     const clip = (value: unknown) => {
         const s = JSON.stringify(value);

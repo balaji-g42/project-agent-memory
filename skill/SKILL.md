@@ -132,7 +132,7 @@ Relate entries to each other and walk those relations. Use it when the connectio
 { "project_name": "my-app", "op": "export" }
 ```
 
-`export` dumps the bank as markdown, `import` (with `markdown`) reads that same format back, `summarize` (with `content`) condenses a long text before you store it, `delete_collection` permanently deletes the whole memory bank (and its archive) for a project, which needs `admin` on the project, and `create_collection` creates an empty public one for a new project name: confirm the name with the user first. Through a PAM-server any user can create one and becomes its admin. `verify` (with `ids`) recomputes each entry's hash chain over its history and reports `broken` versions. Hive ops: `list_projects`, `set_visibility`, `list_archive`, `restore`, `purge`, `history` - see Hive memory below.
+`export` dumps the bank as markdown, `import` (with `markdown`) reads that same format back, `delete_collection` permanently deletes the whole memory bank (and its archive) for a project, which needs `admin` on the project, and `create_collection` creates an empty public one for a new project name: confirm the name with the user first. Through a PAM-server any user can create one and becomes its admin. `verify` (with `ids`) recomputes each entry's hash chain over its history and reports `broken` versions. Hive ops: `list_projects`, `set_visibility`, `list_archive`, `restore`, `purge`, `history` - see Hive memory below.
 
 ### code_graph
 

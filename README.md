@@ -175,10 +175,6 @@ DISTANCE_METRIC=Cosine
 EMBEDDING_PROVIDER=onnx
 EMBEDDING_MODEL=nomic-ai/nomic-embed-text-v1.5
 ONNX_DTYPE=q8
-
-SUMMARIZER_PROVIDER=openrouter
-SUMMARIZER_MODEL=openai/gpt-oss-20b:free
-OPENROUTER_API_KEY=
 ```
 
 The full environment-variable reference, including the Postgres table, is in [`skill/MCP-CONFIG.md`](skill/MCP-CONFIG.md).
@@ -232,7 +228,6 @@ Edges are stored in the same collection as ordinary points of type `knowledgeLin
 `project_name`, `op`:
 - `export` - optional `memory_types`. Returns the memory bank as markdown.
 - `import` - `markdown` in this server's own export format. Returns `{ imported, errors, timestamp }`.
-- `summarize` - `content`. Returns a condensed version, for shrinking a long text before storing it.
 - `create_collection` - creates an empty memory bank for `project_name`. Every other tool returns an error instead of creating a missing bank, so the model confirms the name with the user first. Set `AUTO_CREATE_COLLECTIONS=true` to restore implicit creation. Errors if the bank already exists. New banks are public; through a PAM-server the creator becomes the project's admin.
 - `list_projects` - the other projects whose memory you can see.
 - `set_visibility` - `visibility` `public` | `private`, the project default (an entry's own `private` flag wins). Through a PAM-server both directions need `admin` on the project; `rw` is enough to switch a single entry with `private` on `memory_update`.
@@ -351,8 +346,7 @@ project-agent-memory/
 │   ├── codegraph/            # tree-sitter extraction and per-language queries
 │   └── mcp_tools/
 │       ├── memoryBankTools.ts
-│       ├── codeGraph.ts
-│       └── summarizer.ts
+│       └── codeGraph.ts
 ├── bin/                      # server.cjs launcher, grammar fetch, version sync
 ├── dist/                     # Compiled output (generated)
 ├── tests/                    # Jest suites (all-tools, hive, setup, code-graph, hooks, cache, chunking)

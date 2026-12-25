@@ -99,17 +99,6 @@ VECTOR_DIM=768
 
 `OPENAI_API_KEY` may be omitted for local servers that do not check it.
 
-### Summarization
-
-Long text is summarized before embedding when it exceeds the chunking threshold.
-
-| Variable | Default | Description |
-|----------|---------|-------------|
-| `SUMMARIZER_PROVIDER` | `openrouter` | `openrouter`, `gemini`, `ollama` |
-| `SUMMARIZER_MODEL` | `openai/gpt-oss-20b:free` | Model id |
-| `OLLAMA_API_URL` | `http://localhost:11434` | Used only by the `ollama` summarizer |
-| `OLLAMA_API_KEY` | unset | Used only by the `ollama` summarizer |
-
 ### Caching
 
 | Variable | Default |

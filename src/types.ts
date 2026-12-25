@@ -6,12 +6,8 @@ export interface Config {
     DISTANCE_METRIC: string;
     EMBEDDING_PROVIDER: string;
     EMBEDDING_MODEL: string;
-    SUMMARIZER_PROVIDER: string;
-    SUMMARIZER_MODEL: string;
     GEMINI_API_KEY: string;
     OPENROUTER_API_KEY: string;
-    OLLAMA_API_URL: string;
-    OLLAMA_API_KEY: string;
     ONNX_MODEL_CACHE_DIR: string;
     ONNX_DTYPE: string;
     OPENAI_BASE_URL: string;
@@ -135,17 +131,3 @@ export interface WorkspaceInfo {
 export type ProgressStatus = "pending" | "in_progress" | "completed" | "blocked";
 export type Priority = "low" | "medium" | "high" | "critical";
 export type LinkDirection = "incoming" | "outgoing" | "both";
-
-export interface RetryConfig {
-    maxRetries: number;
-    baseDelay: number;
-    maxDelay: number;
-    backoffFactor: number;
-}
-
-export type ErrorCategory = 
-    | "AUTHENTICATION_ERROR" 
-    | "QUOTA_ERROR" 
-    | "NETWORK_ERROR" 
-    | "RATE_LIMIT" 
-    | "UNKNOWN_ERROR";
