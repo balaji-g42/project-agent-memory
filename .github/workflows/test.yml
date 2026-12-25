@@ -21,8 +21,8 @@ jobs:
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
       - run: npm run build
-      - name: Download the embedding model once, before the tests run in parallel
-        run: node --input-type=module -e 'await (await import("./dist/embeddings/modelFiles.js")).fetchReleaseModel()'
+      - name: Download the models once, before the tests run in parallel
+        run: node --input-type=module -e 'const m = await import("./dist/embeddings/modelFiles.js"); await m.fetchReleaseModel(); await m.fetchReleaseModel(m.RERANK_MODEL)'
 
       - name: Start Postgres and pREST
         working-directory: stack/pgvector
@@ -32,6 +32,10 @@ jobs:
           key=$(cat secrets/prest_jwt_key.txt)
           echo "::add-mask::$key"
           echo "PREST_JWT_KEY=$key" >> "$GITHUB_ENV"
+          auth=$(cat secrets/pam_auth_db_password.txt)
+          echo "::add-mask::$auth"
+          echo "PAM_AUTH_DATABASE_URL=postgres://pam_auth:$auth@127.0.0.1:5432/memory" >> "$GITHUB_ENV"
+          printf 'services:\n  postgres:\n    ports: ["127.0.0.1:5432:5432"]\n' > compose.override.yml
           docker compose up -d --wait postgres prest
           for i in $(seq 1 30); do curl -s -o /dev/null http://127.0.0.1:3000/ && break; sleep 2; done
 

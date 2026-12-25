@@ -11,6 +11,7 @@ const STATE_PREFIX = "pam-";
 const MAX_REMINDERS = 2;
 const SAVING_GRACE_MS = 60000;
 const CONTEXT_TIMEOUT_MS = 20000;
+const MODELS_TIMEOUT_MS = 10 * 60 * 1000;
 const RECALL_TIMEOUT_MS = 8000;
 const INDEX_TIMEOUT_MS = 7200000;
 const MIN_RECALL_PROMPT = 12;
@@ -715,6 +716,21 @@ function onSessionStart(payload) {
   return MEMORY_RULES(name, memorySetup(), launcher) + context + migrated + updateNotice() + approvalNote(launcher);
 }
 
+function modelServerNote() {
+  let status;
+  try {
+    status = JSON.parse(execCli(["models"], "", MODELS_TIMEOUT_MS));
+  } catch (err) {
+    return (
+      `PAM MODEL SERVER FAILED: ${err.message}. Re-ranking is disabled for this session; memory search still works, in plain search order. ` +
+      "Tell the user this once, in one line."
+    );
+  }
+  if (status.rerank === "off") return "";
+  if (status.rerank === "ready") return "PAM model server: ok, re-ranking is on.";
+  return `PAM MODEL SERVER: running, but the re-ranking model is missing (${status.rerank}). Re-ranking is disabled for this session; memory search still works. Tell the user this once, in one line.`;
+}
+
 const LEFT_OFF_START = "<!-- PAM:left-off start -->";
 const LEFT_OFF_END = "<!-- PAM:left-off end -->";
 const LEFT_OFF_MAX_LINE = 400;
@@ -1331,6 +1347,8 @@ if (require.main === module && process.argv[2] === "--left-off") {
   try {
     writeLeftOff(process.argv[4], JSON.parse(execCli(["context", process.argv[3]], "", CONTEXT_TIMEOUT_MS)).text);
   } catch {}
+} else if (require.main === module && process.argv[2] === "--models") {
+  if (isConfigured() && !isVault()) emit("SessionStart", modelServerNote());
 } else if (require.main === module && process.argv[2] === "--index") {
   reindex(process.argv[3], process.argv[4]);
 } else if (require.main === module) {

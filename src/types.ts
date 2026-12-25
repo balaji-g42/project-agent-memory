@@ -25,6 +25,7 @@ export interface Config {
     PAM_TOKEN: string | null;
     PAM_EMAIL: string | null;
     EMBED_ON: "local" | "server";
+    RERANK: "on" | "off";
     PAM_ADMIN_USER: string;
     PREST_DATABASE: string;
     CACHE_TTL_SECONDS: number;
@@ -65,6 +66,10 @@ export interface VectorClient {
     query(
         name: string,
         options: { query: number[]; limit?: number; filter?: VectorFilter; with_payload?: boolean; with_vector?: boolean }
+    ): Promise<{ points: Array<{ id: string | number; score: number; payload?: Record<string, any> }> }>;
+    searchText(
+        name: string,
+        options: { text: string; query: number[]; limit?: number; filter?: VectorFilter }
     ): Promise<{ points: Array<{ id: string | number; score: number; payload?: Record<string, any> }> }>;
     scroll(
         name: string,

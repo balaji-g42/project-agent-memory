@@ -53,6 +53,12 @@ function resolveEmbedOn(raw: string | undefined): "local" | "server" {
     throw new Error(`Invalid EMBED_ON=${JSON.stringify(raw)}. Expected local or server.`);
 }
 
+function resolveRerank(raw: string | undefined): "on" | "off" {
+    if (!raw) return "on";
+    if (raw === "on" || raw === "off") return raw;
+    throw new Error(`Invalid RERANK=${JSON.stringify(raw)}. Expected on or off.`);
+}
+
 const config: Config = {
     PORT: parseInt(setting("PORT") || "8000"),
     VECTOR_DIM: resolveVectorDim(setting("VECTOR_DIM")),
@@ -77,6 +83,7 @@ const config: Config = {
     PAM_TOKEN: setting("PAM_TOKEN") || null,
     PAM_EMAIL: setting("PAM_EMAIL") || null,
     EMBED_ON: resolveEmbedOn(setting("EMBED_ON")),
+    RERANK: resolveRerank(setting("RERANK")),
     PAM_ADMIN_USER: setting("PAM_ADMIN_USER") || "admin",
     PREST_DATABASE: setting("PREST_DATABASE") || "memory",
     // Performance optimization settings

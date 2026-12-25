@@ -26,6 +26,7 @@ function authHeader(location: string): Record<string, string> {
 
 const MAX_PARAM_CHARS = 6000;
 const UPSERT_CONCURRENCY = 8;
+const MAX_SEARCH_WORDS = 30;
 const CHUNK_SQL = `substr({{sqlVal "chunk"}}::text, 2, length({{sqlVal "chunk"}}::text) - 2)`;
 
 function encodedLength(text: string): number {
@@ -145,6 +146,12 @@ class PrestVectorClient implements VectorClient {
             "setup_timestamp_idx",
             "SELECT 1",
             `CREATE INDEX IF NOT EXISTS memory_points_timestamp_idx ON memory_points (collection, (payload->>'timestamp') COLLATE "C" DESC NULLS LAST, id)`
+        );
+        await registerPrestQuery(
+            "memory",
+            "setup_content_idx",
+            "SELECT 1",
+            "CREATE INDEX IF NOT EXISTS memory_points_content_idx ON memory_points USING gin (to_tsvector('english', payload->>'content'))"
         );
         await registerPrestQuery(
             "memory",
@@ -274,6 +281,7 @@ class PrestVectorClient implements VectorClient {
             "setup_embedding_idx",
             "setup_updated_idx",
             "setup_timestamp_idx",
+            "setup_content_idx",
             "setup_filter_match_fn",
             "setup_bank_history_fn",
             "setup_bank_history_trigger"
@@ -313,6 +321,17 @@ class PrestVectorClient implements VectorClient {
              WHERE collection = {{sqlVal "collection"}}
              {{if isSet "filter_json"}} AND memory_filter_match(payload, {{sqlVal "filter_json"}}::jsonb) {{end}}
              ORDER BY embedding <=> ('[' || replace({{sqlVal "header.X-Vector"}}, ' ', ',') || ']')::vector
+             LIMIT {{sqlVal "limit"}}`
+        );
+        await registerPrestQuery(
+            "memory",
+            "search_text",
+            `SELECT id, payload, embedding <=> ('[' || replace({{sqlVal "header.X-Vector"}}, ' ', ',') || ']')::vector AS distance
+             FROM memory_points
+             WHERE collection = {{sqlVal "collection"}}
+             AND to_tsvector('english', payload->>'content') @@ websearch_to_tsquery('english', {{sqlVal "text"}})
+             {{if isSet "filter_json"}} AND memory_filter_match(payload, {{sqlVal "filter_json"}}::jsonb) {{end}}
+             ORDER BY ts_rank_cd(to_tsvector('english', payload->>'content'), websearch_to_tsquery('english', {{sqlVal "text"}}), 1) DESC, id
              LIMIT {{sqlVal "limit"}}`
         );
         await registerPrestQuery(
@@ -528,6 +547,22 @@ class PrestVectorClient implements VectorClient {
             ...(options.with_payload === false ? {} : { payload: row.payload }),
             ...(options.with_vector ? { vector: parseVector(row.embedding) } : {})
         }));
+    }
+
+    async searchText(
+        name: string,
+        options: { text: string; query: number[]; limit?: number; filter?: Filter }
+    ): Promise<{ points: Array<{ id: string; score: number; payload?: Record<string, any> }> }> {
+        const words = [...new Set(options.text.match(/[\p{L}\p{N}_]+/gu) ?? [])].filter(word => word.length < 60 && !/^(or|and|not)$/i.test(word)).slice(0, MAX_SEARCH_WORDS);
+        if (words.length === 0) return { points: [] };
+        const { score } = distance();
+        const rows = await execRead("memory", "search_text", {
+            collection: name,
+            text: words.join(" OR "),
+            limit: options.limit ?? 10,
+            filter_json: options.filter ? JSON.stringify(options.filter) : undefined
+        }, { "X-Vector": toVectorHeaderValue(options.query) });
+        return { points: rows.map((row: any) => ({ id: row.id, score: score(Number(row.distance)), payload: row.payload })) };
     }
 
     async query(

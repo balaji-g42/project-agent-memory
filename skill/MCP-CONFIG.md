@@ -61,6 +61,7 @@ Requires the `vector` extension. Tables `memory_collections` and `memory_points`
 | `EMBED_ON` | `local` | Hive client only: `local` embeds on this machine, `server` asks PAM-server to embed; a failed local embed falls back to PAM-server |
 | `ONNX_MODEL_CACHE_DIR` | `~/mcp/project-agent-memory/models` | Where the ONNX model is cached |
 | `ONNX_DTYPE` | `q8` | Quantization: `q8`, `q4`, `fp16`, `fp32` |
+| `RERANK` | `on` | Client only: `on` reorders search results on this machine with a local model, `off` keeps the search order |
 | `OPENAI_BASE_URL` | `https://api.openai.com/v1` | Endpoint for the `openai` provider |
 | `OPENAI_API_KEY` | unset | Key for the `openai` provider |
 | `GEMINI_API_KEY` | unset | Required by the `gemini` provider |

@@ -196,6 +196,35 @@ live('pam-server over HTTP', () => {
         await call(alice.token, 'memory_delete', { project_name: PROJECT, ids: [JSON.parse(created.text)[0].id] });
     }, 120000);
 
+    it('lets the client rerank a search, finds keyword matches, and keeps its own order otherwise', async () => {
+        const contents = ['zebrafish migration ran on staging', 'the staging database was upgraded', 'coffee machine is broken'];
+        const created = JSON.parse((await call(alice.token, 'memory_create', { project_name: PROJECT, items: contents.map(content => ({ memory_type: 'decisionLog', content })) })).text);
+        const ids: string[] = created.map((c: any) => c.id);
+        const args = { project_name: PROJECT, queries: [{ query_text: 'zebrafish', memory_type: 'decisionLog', limit: 2 }] };
+        const read = (tool: string, input: unknown, extra: Record<string, unknown>) => post(alice.token, tool, input, undefined, { embed_on_server: true, ...extra });
+
+        const plain = await read('memory_read', args, {});
+        expect(plain.status).toBe(200);
+        expect(JSON.parse(plain.text)).toHaveLength(2);
+
+        const asked = await read('memory_read', args, { rerank: true });
+        expect(asked.status).toBe(428);
+        const [job] = JSON.parse(asked.text).rerank;
+        expect(job.query).toBe('zebrafish');
+        expect(Object.keys(job.docs)).toEqual(expect.arrayContaining(ids));
+
+        const scores = [{ query: 'zebrafish', scores: { [ids[0]]: 1, [ids[1]]: 2, [ids[2]]: 3 } }];
+        const ranked = await read('memory_read', args, { rerank: true, scores });
+        expect(ranked.status).toBe(200);
+        expect(JSON.parse(ranked.text).map((e: any) => e.id)).toEqual([ids[2], ids[1]]);
+        expect((await read('memory_read', args, { rerank: true, scores: 'x' })).status).toBe(400);
+
+        const recalled = await read('recall', { project_name: PROJECT, prompt: 'zebrafish migration on staging' }, { rerank: true });
+        expect(recalled.status).toBe(428);
+        expect(JSON.parse(recalled.text).rerank[0].docs[ids[0]]).toBe(contents[0]);
+        await call(alice.token, 'memory_delete', { project_name: PROJECT, ids });
+    }, 120000);
+
     it('refuses missing, forged and unknown tokens', async () => {
         expect((await call('', 'memory_read', { project_name: PROJECT, queries: [{}] })).status).toBe(401);
         expect((await call(alice.token.slice(0, -2) + 'xx', 'memory_read', { project_name: PROJECT, queries: [{}] })).status).toBe(401);
