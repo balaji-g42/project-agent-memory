@@ -1,5 +1,5 @@
 import {
-    BASE_BAN_MS, activeFlags, banned, emptyState, onHiveRead, onPrivateWrite, onPublicWrite, onSerious, onSyncRejected, setBans, standing, tier
+    BASE_BAN_MS, activeFlags, banByAdmin, banMessage, banned, emptyState, onHiveRead, onPrivateWrite, onPublicWrite, onSerious, onSyncRejected, setBans, standing, tier
 } from "../src/server/karma.js";
 
 const T0 = Date.UTC(2026, 10, 29);
@@ -15,6 +15,26 @@ describe("karma rules", () => {
             setBans(true);
         }
         expect(s).toMatchObject({ bansServed: 0, banUntil: null, kicked: false });
+    });
+
+    test("the admin is limited and flagged, never banned or kicked", () => {
+        const s = { ...emptyState(), neverBan: true };
+        for (let i = 0; i < 4; i++) onSerious(s, "secret_upload", T0);
+        expect(s).toMatchObject({ bansServed: 0, banUntil: null, kicked: false });
+        expect(s.flags).toHaveLength(4);
+        expect(standing(s, T0)).toBe("limited");
+    });
+
+    test("an admin ban outlasts public writes and shorter automatic bans, and adds no kick count", () => {
+        const s = emptyState();
+        banByAdmin(s, 720, "copied notes", T0);
+        onPublicWrite(s);
+        expect(banned(s, T0 + 29 * DAY)).toBe(true);
+        expect(s.bansServed).toBe(0);
+        onSerious(s, "secret_upload", T0);
+        expect(s.banUntil).toBe(T0 + 30 * DAY);
+        expect(banMessage(s)).toContain("Banned by the admin: copied notes.");
+        expect(banned(s, T0 + 31 * DAY)).toBe(false);
     });
 
     test("third private write raises a forced sync, a public write clears it and adds karma", () => {

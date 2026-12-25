@@ -1,6 +1,7 @@
 import { client } from "./init.js";
 import config from "./config.js";
 import { buildFlags } from "./buildFlags.js";
+import { findSecret } from "./secretRules.js";
 import { cacheUtils } from "./cache.js";
 import { canRead, currentUser, chainHash, withChain } from "./identity.js";
 import {
@@ -34,16 +35,8 @@ const SECRET_PATTERNS: RegExp[] = [
     /\b(?:password|passwd|pwd|secret|token|api[_-]?key|access[_-]?key|private[_-]?key)\b["']?\s*[:=]\s*["']?(?=\S*\d)\S{8,}/i
 ];
 
-let scanner: Promise<typeof import("@visulima/secret-scanner") | null> | undefined;
-
 export async function looksSecret(text: string): Promise<boolean> {
-    if (SECRET_PATTERNS.some(pattern => pattern.test(text))) return true;
-    scanner ??= import("@visulima/secret-scanner").catch(error => {
-        console.error("Secret scanner unavailable, using built-in patterns only:", error instanceof Error ? error.message : error);
-        return null;
-    });
-    const module = await scanner;
-    return module ? (await module.scanString(text, "memory.txt", { redact: true })).length > 0 : false;
+    return SECRET_PATTERNS.some(pattern => pattern.test(text)) || findSecret(text) !== undefined;
 }
 
 export async function assertNoSecret(...values: unknown[]): Promise<void> {
@@ -58,7 +51,7 @@ const SECRET_ANYWHERE = new RegExp(SECRET_PATTERNS.map(p => p.source).join("|"),
 
 export async function secretSafePreview(value: unknown, max = 500): Promise<string> {
     const masked = JSON.stringify(value ?? "").replace(SECRET_ANYWHERE, m => `${m.slice(0, 4)}…`);
-    return await looksSecret(masked) ? "content withheld: it looks like a secret" : masked.slice(0, max);
+    return await looksSecret(masked).catch(() => true) ? "content withheld: it looks like a secret" : masked.slice(0, max);
 }
 
 export function stripPrivate(text: string): string {
