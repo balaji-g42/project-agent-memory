@@ -1,4 +1,5 @@
 import { describe, it, expect, beforeAll, afterAll } from '@jest/globals';
+import { describeWith } from './needs.js';
 import { spawn, type ChildProcess } from 'child_process';
 import { createHmac } from 'crypto';
 import { homedir } from 'os';
@@ -10,7 +11,7 @@ import { emptyState } from '../src/server/karma.js';
 const TEST_HOME = path.resolve('tmp', 'test-home');
 mkdirSync(TEST_HOME, { recursive: true });
 
-const live = process.env.PREST_URL && process.env.PAM_AUTH_DATABASE_URL ? describe : describe.skip;
+const live = describeWith(process.env.PREST_URL && process.env.PAM_AUTH_DATABASE_URL, 'PREST_URL and PAM_AUTH_DATABASE_URL');
 
 function totp(secret: string, at = Date.now()): string {
     const alphabet = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ234567';
@@ -190,7 +191,6 @@ live('admin sign-in with Better Auth', () => {
         expect((await as('/ui/api/console/admin/kick', { name: ADMIN })).status).toBe(403);
         expect((await as('/ui/api/console/admin/me/request', { message: 'please' })).status).toBe(409);
 
-        expect((await request('/ui/api/console/admin/ban/reset', { name })).status).toBe(409);
         expect((await request('/ui/api/console/admin/kick', { name })).status).toBe(200);
         expect(JSON.parse((await as('/ui/api/console/me')).text)).toEqual({ reason: 'access removed' });
         expect((await as('/ui/api/console/admin/me')).status).toBe(403);
@@ -275,15 +275,62 @@ live('admin sign-in with Better Auth', () => {
         expect(open).toHaveLength(1);
         expect(open[0]).toMatchObject({ kind: 'ban-lift', message: 'please lift it now' });
 
-        expect((await as('/ui/api/console/admin/ban/reset', { name })).status).toBe(403);
-        expect((await request('/ui/api/console/admin/ban/reset', { name })).status).toBe(200);
-        expect((await request('/ui/api/console/admin/ban/reset', { name })).status).toBe(409);
+        expect((await as('/ui/api/console/admin/standing/reset', { name })).status).toBe(403);
+        expect((await request('/ui/api/console/admin/standing/reset', { name })).status).toBe(200);
         expect(JSON.parse((await as('/ui/api/console/me')).text).banned_until).toBeNull();
-        expect(await loadKarma(name)).toMatchObject({ bansServed: 1, banUntil: null, banSerious: false });
+        expect(await loadKarma(name)).toMatchObject({ bansServed: 0, banUntil: null, banSerious: false, flags: [] });
         expect((await as('/ui/api/console/admin/me/request', { message: 'again' })).status).toBe(409);
 
         expect((await request('/ui/api/console/admin/requests/resolve', { id: open[0].id, status: 'done' })).status).toBe(200);
         await request('/ui/api/console/admin/delete', { name });
+    }, 60000);
+
+    it('lets the admin ban with a reason, reset any standing, and never be banned or kicked', async () => {
+        const name = `t-standing-${Date.now()}`;
+        const post = (route: string, body: unknown) => request(`/ui/api/console/admin/${route}`, body);
+        const row = async (who: string) => JSON.parse((await request('/ui/api/console/admin/users')).text).users.find((u: any) => u.name === who);
+        await post('users', { name, generate: true, grants: [{ project: 'pam-test-user', role: 'r' }] });
+
+        expect((await post('ban', { name, hours: 24, reason: ' ' })).status).toBe(400);
+        expect((await post('ban', { name, hours: 0, reason: 'x' })).status).toBe(400);
+        expect((await post('ban', { name, hours: 24, reason: 'copied private notes' })).status).toBe(200);
+        expect(await row(name)).toMatchObject({ standing: 'limited', bans: 0, kicked: false });
+        expect(await loadKarma(name)).toMatchObject({ banReason: 'copied private notes', banSerious: true });
+
+        await saveKarma(name, { ...(await loadKarma(name)), karma: 7, forcedSyncs: 2, flags: [{ kind: 'secret_upload', severity: 'serious', at: Date.now() }] });
+        expect((await row(name)).flags).toHaveLength(1);
+        expect((await post('standing/reset', { name })).status).toBe(200);
+        expect(await row(name)).toMatchObject({ standing: 'good', karma: 7, banned_until: null, flags: [] });
+
+        const admin = ADMIN.toLowerCase();
+        await saveKarma(admin, { ...emptyState(), bansServed: 3, banUntil: Date.now() + 3600000, kicked: true, flags: [{ kind: 'forced_sync', severity: 'minor', at: Date.now() }] });
+        expect(await row(admin)).toMatchObject({ standing: 'limited', banned_until: null, kicked: false, never_ban: true });
+        expect((await post('ban', { name: admin, hours: 5, reason: 'x' })).status).toBe(400);
+        expect((await post('kick', { name: admin })).status).toBe(400);
+        expect((await post('standing/reset', { name: admin })).status).toBe(200);
+        expect((await row(admin)).standing).toBe('good');
+        await post('delete', { name });
+    }, 60000);
+
+    it('adds, uploads, applies and removes secret rules', async () => {
+        const id = `t-rule-${Date.now()}`;
+        const post = (route: string, body: unknown) => request(`/ui/api/console/admin/${route}`, body);
+        const ids = async () => JSON.parse((await request('/ui/api/console/admin/secret-rules')).text).rules.map((r: any) => r.id);
+        const rule = { id, regex: String.raw`\bacme_[a-z0-9]{8}\b`, keywords: ['acme_'] };
+
+        expect((await post('secret-rules', { rule: { id, regex: '.*' } })).status).toBe(400);
+        expect((await post('secret-rules', { rule: { ...rule, id: 'aws-access-token' } })).status).toBe(409);
+        expect((await post('secret-rules', { rule })).status).toBe(200);
+        expect((await post('secret-rules', { rule })).status).toBe(409);
+        expect(JSON.parse((await request('/ui/api/console/admin/secret-rules')).text).rules.find((r: any) => r.id === id)).toMatchObject(rule);
+
+        const file = `[[rules]]\nid = "${id}"\nregex = '''acme_[0-9]{9}'''\n[[rules]]\nid = "${id}-path"\npath = '''x'''\n[[rules]]\nid = "aws-access-token"\nregex = "x"\n`;
+        expect((await post('secret-rules/upload', { file: 'not toml' })).status).toBe(400);
+        expect(JSON.parse((await post('secret-rules/upload', { file })).text)).toMatchObject({ added: 0, updated: 1, builtIn: 1, skipped: [{ id: `${id}-path` }] });
+        expect(await ids()).toContain(id);
+        expect((await post('secret-rules/remove', { id })).status).toBe(200);
+        expect(await ids()).not.toContain(id);
+        expect((await post('secret-rules/remove', { id })).status).toBe(404);
     }, 60000);
 
     it('logs a server ban with the masked post for the admin and the user, and notifies the admin', async () => {

@@ -11,7 +11,7 @@ import { fileURLToPath } from "url";
 import { dirname, join } from "path";
 
 import {
-    queryMemory,
+    rankedMemory,
     listMemory,
     searchHive,
     createMemory,
@@ -35,6 +35,7 @@ import {
 import { indexCodeGraph, checkNodes, storeCodeGraph, queryCodeGraph, codeGraphStats } from "./mcp_tools/codeGraph.js";
 import { CallToolRequestSchema } from "@modelcontextprotocol/sdk/types.js";
 import { forward, isRemote } from "./remote.js";
+import { holdModelServer, usesModelServer } from "./modelClient.js";
 import { initMemoryBank } from "./init.js";
 import { LINK_RELATIONS } from "./constants.js";
 import {
@@ -157,7 +158,7 @@ server.registerTool('memory_read', {
         targets?.length
             ? searchHive(params.project_name, targets, q)
             : q.query_text
-                ? queryMemory(params.project_name, q.query_text, q.memory_type ?? null, q.limit ?? 5, q.metadata_filter ?? null, { author: q.author, since: q.since })
+                ? rankedMemory(params.project_name, q.query_text, q.memory_type ?? null, q.limit ?? 5, q.metadata_filter ?? null, { author: q.author, since: q.since })
                 : listMemory(params.project_name, q.memory_type ?? null, q.limit ?? 5, q.metadata_filter ?? null, { author: q.author, since: q.since })
     ));
     return text(results.length === 1 ? results[0] : results);
@@ -373,6 +374,7 @@ async function main() {
             mkdirSync(stateDir, { recursive: true });
             writeFileSync(join(stateDir, "pam-cli.json"), JSON.stringify({ version: packageJson.version, path: join(__dirname, "cli.js") }));
         } catch {}
+        if (usesModelServer()) holdModelServer();
         if (!isRemote()) upgradeProjects().catch(err => console.error("Hive upgrade skipped:", err instanceof Error ? err.message : err));
     } catch (error) {
         const err = error as Error;

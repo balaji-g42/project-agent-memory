@@ -464,7 +464,9 @@ async function loadUsers() {
             el("td", {}, grantChips(u.roles)),
             el("td", { className: active ? "" : "muted", textContent: active ? `${active} active key${active > 1 ? "s" : ""}` : "No active key" }),
             el("td", {}, standingCell(u)),
-            el("td", { className: "cell-action" }, self ? null : el("button", { type: "button", className: "ghost bordered", textContent: "Manage", ariaLabel: `Manage ${u.name}`, onclick: () => openUser(u) })));
+            el("td", { className: "cell-action" }, el("span", { className: "row-actions" },
+                u.kicked ? null : el("button", { type: "button", className: "ghost bordered", textContent: "Standing", ariaLabel: `Standing of ${u.name}`, onclick: () => openStanding(u) }),
+                self ? null : el("button", { type: "button", className: "ghost bordered", textContent: "Manage", ariaLabel: `Manage ${u.name}`, onclick: () => openUser(u) }))));
     }));
     if (!users.length) $("users").append(el("tr", {}, el("td", { colSpan: 5, className: "muted empty", textContent: "No users yet. Add one to give them an access key." })));
 }
@@ -512,9 +514,46 @@ submit($("tuning-form"), async () => {
     $("tuning-saved").textContent = `Saved at ${new Date().toLocaleTimeString(undefined, { timeStyle: "short" })}.`;
 });
 
+async function loadRules() {
+    $("rules-error").textContent = "";
+    const { builtIn, rules } = await call(ADMIN + "secret-rules");
+    $("rules-count").textContent = `${builtIn} gitleaks rules are built in.`;
+    $("rule-list").replaceChildren(...rules.map(r => el("li", {},
+        el("span", {}, el("code", { textContent: r.id }), el("span", { className: "muted", textContent: ` ${r.description || shortText(r.regex, 80)}` })),
+        el("button", { type: "button", className: "ghost bordered danger", textContent: "Remove", ariaLabel: `Remove rule ${r.id}`, onclick: () => confirmAction(`Remove ${r.id}?`, "PAM stops refusing text that only this rule matches.", "Remove rule", () => call(ADMIN + "secret-rules/remove", { id: r.id })) }))));
+    if (!rules.length) $("rule-list").append(el("li", { className: "muted", textContent: "You have added no rules yet." }));
+}
+
+submit($("rule-form"), async () => {
+    const form = $("rule-form");
+    $("rule-saved").textContent = "";
+    const id = $("rule-id").value.trim(), regex = $("rule-regex").value.trim();
+    if (!id) return fail(form, "Give the rule a name.", $("rule-id"));
+    if (!regex) return fail(form, "Write the regex to look for.", $("rule-regex"));
+    const keywords = $("rule-keywords").value.split(",").map(k => k.trim()).filter(Boolean);
+    try { await call(ADMIN + "secret-rules", { rule: { id, regex, keywords } }); } catch (error) { return fail(form, `Rule not added: ${error.message}.`); }
+    form.reset();
+    await loadRules();
+    $("rule-saved").textContent = `Added ${id}.`;
+});
+
+submit($("rule-file-form"), async () => {
+    const form = $("rule-file-form"), [file] = $("rule-file").files;
+    $("rule-file-result").replaceChildren();
+    if (!file) return fail(form, "Choose a rule file first.", $("rule-file"));
+    if (file.size > 1_000_000) return fail(form, "The file is over 1 MB. Split it into smaller files.", $("rule-file"));
+    const out = await call(ADMIN + "secret-rules/upload", { file: await file.text() });
+    form.reset();
+    await loadRules();
+    const parts = [`${out.added} added`, out.updated && `${out.updated} replaced`, out.builtIn && `${out.builtIn} already built in`, out.skipped.length && `${out.skipped.length} skipped`].filter(Boolean);
+    $("rule-file-result").replaceChildren(el("p", { className: "muted", textContent: `${file.name}: ${parts.join(", ")}.${out.ignoredAllowlist ? " The file's top-level allowlist was not used." : ""}` }),
+        ...(out.skipped.length ? [el("ul", {}, ...out.skipped.slice(0, 20).map(s => el("li", { textContent: `${s.id}: ${s.reason}` })))] : []));
+});
+
 async function loadSettings() {
     $("settings-error").textContent = "";
     if (session.admin) loadTuning().catch(error => { $("settings-error").textContent = `Couldn't load settings: ${error.message}`; });
+    if (session.admin) loadRules().catch(error => { $("rules-error").textContent = `Couldn't load the rules: ${error.message}`; });
     let tokens;
     try { ({ tokens } = await call(ADMIN + "me")); } catch (error) {
         $("settings-error").textContent = `Couldn't load your keys: ${error.message}`;
@@ -529,9 +568,10 @@ async function loadSettings() {
     document.querySelector("[data-action=copy-my-key]").hidden = !active.length;
 }
 
+const resetText = name => `Every flag and any ban on ${name} is cleared and the standing goes back to Good. Karma points and the audit log stay.`;
 const RESOLVE = {
     password: ["Reset password", name => `${name} gets a new generated password and must replace it at first sign-in. You get the password to send them.`, name => call(ADMIN + "password/reset", { name, generate: true })],
-    "ban-lift": ["Lift ban", name => `${name} can read the hive again at once. Their karma history stays.`, name => call(ADMIN + "ban/reset", { name })],
+    "ban-lift": ["Reset standing", resetText, name => call(ADMIN + "standing/reset", { name })],
     "un-kick": ["Let back in", name => `${name}'s karma starts fresh. They have no project access or key until you give them one.`, name => call(ADMIN + "unkick", { name })]
 };
 RESOLVE.ban = RESOLVE["wrong-ban"] = RESOLVE["ban-lift"];
@@ -585,6 +625,9 @@ function describe(row) {
     const d = typeof row.detail === "string" ? JSON.parse(row.detail) : row.detail ?? {};
     const list = grants => (grants ?? []).map(g => `${g.project === "*" ? "All projects" : g.project}: ${ROLES[g.role] ?? g.role}`).join(", ") || "none";
     if ("posted" in d) return [`${String(d.kind).replace(/_/g, " ")} (${d.severity})`, d.until ? `until ${when(d.until)}` : "", `through ${d.tool} on ${d.project}`, `posted ${d.posted}`].filter(Boolean).join(", ");
+    if (d.reason) return `${d.reason}, until ${when(d.until)}`;
+    if (d.standing) return `was ${STANDING[d.standing] ?? d.standing}`;
+    if (d.rules) return d.rules.join(", ") + (d.count > d.rules.length ? ` and ${d.count - d.rules.length} more` : "");
     if (d.grants) return list(d.grants);
     if (d.to) return `${list(d.from)} to ${list(d.to)}`;
     if (d.roles) return `had ${list(d.roles)}`;
@@ -670,7 +713,6 @@ function openUser(user = null) {
             ? `Keys work only from ${user.email}. Clear it if ${user.name} moved to another account; their next call binds the new one.`
             : `No email yet. The first call with ${user.name}'s key binds the account email it sends.`;
         $("signin-note-user").textContent = `Reset gives ${user.name} the password chosen above; they must replace it at first sign-in and are signed out everywhere.`;
-        document.querySelector("[data-action=reset-ban]").hidden = !user.banned_until;
         document.querySelector("[data-action=clear-email]").hidden = !user.email;
         document.querySelector("[data-action=kick]").hidden = user.kicked;
         document.querySelector("[data-action=unkick]").hidden = !user.kicked;
@@ -680,6 +722,53 @@ function openUser(user = null) {
     $("user-dialog").showModal();
     (user ? $("grant-rows").querySelector("input") : $("user-name"))?.focus();
 }
+
+const FLAGS = {
+    forced_sync: "Kept saving private entries, so a public one was required",
+    sync_rejection: "Did not share the required public entry",
+    secret_upload: "Tried to store text that looks like a secret",
+    memory_tampering: "Memory history was changed outside PAM",
+    ban: "Banned by the server"
+};
+const CAUSE_WINDOW_MS = 30000;
+
+function openStanding(user) {
+    editing = user;
+    const good = user.standing === "good";
+    fail($("standing-form"), "");
+    $("ban-reason").value = "";
+    $("ban-hours").value = "24";
+    $("standing-title").textContent = `Standing of ${user.name}`;
+    $("standing-now").replaceChildren(standingCell(user));
+    document.querySelector("[data-action=reset-standing]").hidden = good;
+    $("ban-section").hidden = user.never_ban;
+    const flags = [...user.flags].reverse();
+    const draw = rows => $("standing-flags").replaceChildren(
+        ...(user.sync_pending ? [el("li", { textContent: "Waiting for one public entry after several private ones in a row." })] : []),
+        ...flags.map(f => {
+            const cause = rows.find(r => r.actor === "pam-server" && r.action === (f.kind === "ban" ? "ban" : "flag") && (f.kind === "ban" || r.detail.kind === f.kind) && Math.abs(new Date(r.at) - f.at) < CAUSE_WINDOW_MS);
+            return el("li", {},
+                el("b", { textContent: FLAGS[f.kind] ?? f.kind }),
+                el("span", { className: "muted", textContent: `${f.severity === "serious" ? "Serious" : "Minor"}, ${when(f.at)}` }),
+                cause ? el("span", { className: "detail", textContent: `Through ${cause.detail.tool} on ${cause.detail.project}. Posted: ${cause.detail.posted}` }) : null);
+        }),
+        ...rows.filter(r => user.banned_until && r.action === "ban" && r.actor !== "pam-server" && new Date(r.detail.until).getTime() === user.banned_until).slice(0, 1).map(r => el("li", {},
+            el("b", { textContent: `Banned by ${r.actor}` }), el("span", { className: "muted", textContent: when(r.at) }), el("span", { className: "detail", textContent: r.detail.reason }))));
+    draw([]);
+    if (good) $("standing-flags").replaceChildren(el("li", { className: "muted", textContent: "No flags. Nothing to reset." }));
+    else call(ADMIN + "audit?user=" + encodeURIComponent(user.name)).then(({ rows }) => { if (editing === user) draw(rows); })
+        .catch(error => $("standing-flags").append(el("li", { className: "error", textContent: `Couldn't load the causes: ${error.message}` })));
+    $("standing-dialog").showModal();
+}
+
+$("standing-form").addEventListener("submit", event => {
+    event.preventDefault();
+    const { name } = editing;
+    const reason = $("ban-reason").value.trim();
+    const length = $("ban-hours").selectedOptions[0].textContent;
+    if (!reason) return fail($("standing-form"), "Write a reason first.", $("ban-reason"));
+    confirmAction(`Ban ${name} for ${length}?`, "They can't read other projects' memory until it ends or you reset their standing.", "Ban", () => call(ADMIN + "ban", { name, hours: Number($("ban-hours").value), reason }));
+});
 
 function showKey(name, token, pass) {
     $("key-dialog-title").replaceChildren(token ? "Access key for " : "New password for ", el("span", { id: "key-user", textContent: name }));
@@ -713,6 +802,7 @@ function confirmAction(title, text, label, run) {
             const out = await run();
             dialog.close();
             $("user-dialog").close();
+            $("standing-dialog").close();
             if (session.admin) await loadUsers();
             if (location.hash === "#settings") await loadSettings();
             if (location.hash === "#requests") await loadRequests();
@@ -796,7 +886,7 @@ document.addEventListener("click", async event => {
         if (choice.password !== undefined && choice.password.length < 12) return fail($("user-form"), "The new password needs 12 or more characters.", $("user-password"));
         confirmAction(`Reset ${name}'s password?`, `${name} is signed out everywhere and must replace the new password at next sign-in.`, "Reset password", () => call(ADMIN + "password/reset", { name, ...choice }));
     }
-    if (action === "reset-ban") confirmAction(`Lift ${name}'s ban?`, "They can read the hive again at once. Their karma history stays.", "Lift ban", () => call(ADMIN + "ban/reset", { name }));
+    if (action === "reset-standing") confirmAction(`Reset ${name}'s standing?`, resetText(name), "Reset standing", () => call(ADMIN + "standing/reset", { name }));
     if (action === "clear-email") confirmAction(`Clear ${name}'s email?`, "Their keys stop being tied to an account. The next call with one of their keys binds the email it sends.", "Clear email", () => call(ADMIN + "email/clear", { name }));
     if (action === "kick") confirmAction(`Kick out ${name}?`, `Every key is revoked, all project access is removed and their public memory moves to you. You can let them back in later.`, "Kick out", () => call(ADMIN + "kick", { name }));
     if (action === "unkick") confirmAction(`Let ${name} back in?`, "Their karma starts fresh. They have no project access or key until you give them one.", "Let back in", () => call(ADMIN + "unkick", { name }));

@@ -1,9 +1,10 @@
 import { personalProject, roleFor, signUserToken, type Grant, type Role } from "./auth.js";
-import { emptyState, standing, banned, BASE_BAN_MS, EXPIRY, FORCED_SYNC_LIMIT, HIGHEST_KARMA, HIGH_KARMA, KICK_AFTER_BANS, PRIVATE_LIMIT } from "./karma.js";
+import { activeFlags, banByAdmin, emptyState, standing, banned, BASE_BAN_MS, EXPIRY, FORCED_SYNC_LIMIT, HIGHEST_KARMA, HIGH_KARMA, KICK_AFTER_BANS, PRIVATE_LIMIT } from "./karma.js";
 import { buildFlags } from "../buildFlags.js";
 import { tuning, TUNING_RANGE, type Tuning } from "../constants.js";
-import { addRequest, addToken, addUser, audit, clearEmail, deleteUser, getRequest, graphRead, listAudit, listProjectNames, listRequests, listUsers, loadKarma, resolveRequest, revokeToken, revokeUserTokens, saveKarma, setRoles, putSetting, userGrants } from "./store.js";
+import { addRequest, addToken, addUser, audit, clearEmail, deleteSecretRule, deleteUser, getRequest, graphRead, listAudit, listProjectNames, listRequests, listSecretRules, listUsers, loadKarma, putSecretRule, resolveRequest, revokeToken, revokeUserTokens, saveKarma, setRoles, putSetting, userGrants } from "./store.js";
 import { generatePassword } from "./admin.js";
+import { builtInRuleCount, checkRule, customRules, isBuiltInRule, MAX_CUSTOM_RULES, MAX_RULE_FILE_CHARS, parseRuleFile, setCustomRules, type SecretRule } from "../secretRules.js";
 
 export type ConsoleContext = {
     key: string;
@@ -17,6 +18,7 @@ export type ConsoleContext = {
 
 export const USER_PATHS = new Set(["me", "graph/projects", "graph/memory", "graph/memory/nodes", "graph/code", "graph/code/nodes", "me/token", "me/token/copy", "me/request", "me/audit"]);
 const MESSAGE_LIMIT = 1000;
+const MAX_BAN_HOURS = 8760;
 
 function pickPassword(body: any): string | { error: string } {
     if (body?.generate === true) return generatePassword();
@@ -99,7 +101,10 @@ export async function consoleGet(path: string, query: URLSearchParams = new URLS
             standing: standing(u.karma, now),
             banned_until: banned(u.karma, now) ? u.karma.banUntil : null,
             bans: u.karma.bansServed,
-            kicked: u.karma.kicked
+            kicked: u.karma.kicked,
+            flags: activeFlags(u.karma, now),
+            sync_pending: u.karma.syncPending,
+            never_ban: Boolean(u.karma.neverBan)
         }));
         return { status: 200, data: { users } };
     }
@@ -107,6 +112,7 @@ export async function consoleGet(path: string, query: URLSearchParams = new URLS
     if (path === "audit") return { status: 200, data: { rows: await listAudit(query.get("user") ?? "") } };
     if (path === "me/audit") return { status: 200, data: { rows: await listAudit(actor) } };
     if (path === "requests") return { status: 200, data: { rows: await listRequests() } };
+    if (path === "secret-rules") return { status: 200, data: { builtIn: builtInRuleCount, rules: customRules() } };
     if (path === "settings") return {
         status: 200,
         data: {
@@ -127,6 +133,43 @@ export async function consoleGet(path: string, query: URLSearchParams = new URLS
         }
     };
     return { status: 404, reason: "unknown console page" };
+}
+
+async function addSecretRules(input: { rule?: unknown; file?: unknown }, actor: string): Promise<ConsoleResult> {
+    const single = input.file === undefined;
+    let raw: any[] = [input.rule];
+    let ignoredAllowlist = false;
+    if (!single) {
+        if (typeof input.file !== "string" || input.file.length > MAX_RULE_FILE_CHARS) return { status: 400, reason: "choose a gitleaks file of up to 1 MB" };
+        try { ({ rules: raw, ignoredAllowlist } = parseRuleFile(input.file)); } catch (error) { return { status: 400, reason: (error as Error).message }; }
+    }
+    const known = new Set(customRules().map(r => r.id));
+    const ready = new Map<string, SecretRule>();
+    const skipped: Array<{ id: string; reason: string }> = [];
+    let builtIn = 0;
+    for (const item of raw) {
+        const id = String(item?.id ?? "unnamed").slice(0, 100);
+        if (isBuiltInRule(id)) {
+            if (single) return { status: 409, reason: `${id} is already built in; choose another name` };
+            builtIn++;
+            continue;
+        }
+        if (single && known.has(id)) return { status: 409, reason: `${id} already exists; remove it first` };
+        try { ready.set(id, checkRule(item)); } catch (error) {
+            if (single) return { status: 400, reason: (error as Error).message };
+            skipped.push({ id, reason: (error as Error).message });
+        }
+        // each check can take 300 ms, so let other requests in between
+        await new Promise(resolve => setImmediate(resolve));
+    }
+    const added = [...ready.keys()].filter(id => !known.has(id));
+    if (known.size + added.length > MAX_CUSTOM_RULES) return { status: 400, reason: `the server keeps at most ${MAX_CUSTOM_RULES} added rules` };
+    for (const rule of ready.values()) await putSecretRule(rule);
+    if (ready.size) {
+        setCustomRules(await listSecretRules());
+        await audit(actor, "add secret rules", "server", { count: ready.size, rules: [...ready.keys()].slice(0, 20) });
+    }
+    return { status: 200, data: { added: added.length, updated: ready.size - added.length, builtIn, skipped, ignoredAllowlist } };
 }
 
 export async function consolePost(path: string, body: any, ctx: ConsoleContext): Promise<ConsoleResult> {
@@ -192,6 +235,14 @@ export async function consolePost(path: string, body: any, ctx: ConsoleContext):
         Object.assign(tuning, next);
         return { status: 200, data: { tuning } };
     }
+    if (path === "secret-rules" || path === "secret-rules/upload") return addSecretRules(path === "secret-rules" ? { rule: body?.rule } : { file: body?.file }, ctx.actor);
+    if (path === "secret-rules/remove") {
+        if (!customRules().some(r => r.id === body?.id)) return { status: 404, reason: "no such rule" };
+        await deleteSecretRule(body.id);
+        setCustomRules(await listSecretRules());
+        await audit(ctx.actor, "remove secret rule", "server", { rules: [body.id] });
+        return { status: 200, data: {} };
+    }
     if (path === "me/token/copy") {
         const me = (await listUsers()).find(u => u.name === ctx.actor);
         const active = me?.tokens.find(t => !t.revoked_at);
@@ -212,6 +263,13 @@ export async function consolePost(path: string, body: any, ctx: ConsoleContext):
         if (!user.email) return { status: 409, reason: `${user.name} has no email bound` };
         await clearEmail(user.name);
         await audit(ctx.actor, "clear email", user.name, { email: user.email });
+        return { status: 200, data: {} };
+    }
+    if (path === "standing/reset") {
+        if (user.karma.kicked) return { status: 409, reason: `${user.name} is kicked; let them back in instead` };
+        const from = standing(user.karma, Date.now());
+        await saveKarma(user.name, { ...emptyState(), karma: user.karma.karma });
+        await audit(ctx.actor, "reset standing", user.name, { standing: from, until: user.karma.banUntil });
         return { status: 200, data: {} };
     }
     if (user.name === ctx.actor) return { status: 400, reason: "the console admin can't be changed here" };
@@ -239,13 +297,20 @@ export async function consolePost(path: string, body: any, ctx: ConsoleContext):
         await audit(ctx.actor, "reset password", user.name, { password: body.generate ? "generated" : "typed" });
         return { status: 200, data: { password } };
     }
-    if (path === "ban/reset") {
-        if (!banned(user.karma, Date.now())) return { status: 409, reason: `${user.name} is not banned` };
-        await saveKarma(user.name, { ...user.karma, banUntil: null, banSerious: false });
-        await audit(ctx.actor, "reset ban", user.name, { until: user.karma.banUntil });
+    if (path === "ban") {
+        const { hours } = body;
+        const reason = typeof body.reason === "string" ? body.reason.trim().slice(0, 300) : "";
+        if (user.karma.neverBan) return { status: 400, reason: "the admin can't be banned" };
+        if (user.karma.kicked) return { status: 409, reason: `${user.name} is already kicked` };
+        if (!Number.isInteger(hours) || hours < 1 || hours > MAX_BAN_HOURS) return { status: 400, reason: `hours must be a whole number from 1 to ${MAX_BAN_HOURS}` };
+        if (!reason) return { status: 400, reason: "write a reason; the user sees it" };
+        banByAdmin(user.karma, hours, reason, Date.now());
+        await saveKarma(user.name, user.karma);
+        await audit(ctx.actor, "ban", user.name, { reason, until: new Date(user.karma.banUntil!).toISOString() });
         return { status: 200, data: {} };
     }
     if (path === "kick") {
+        if (user.karma.neverBan) return { status: 400, reason: "the admin can't be kicked" };
         if (user.karma.kicked) return { status: 409, reason: `${user.name} is already kicked` };
         await ctx.kickOff(user.name);
         await audit(ctx.actor, "kick", user.name);

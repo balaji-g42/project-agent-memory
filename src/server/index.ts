@@ -7,9 +7,10 @@ import { timingSafeEqual } from "node:crypto";
 import { createInterface } from "node:readline";
 import config from "../config.js";
 import { buildFlags } from "../buildFlags.js";
+import { setCustomRules } from "../secretRules.js";
 import { readableContext, userContext } from "../identity.js";
 import { PERSONAL_PREFIX, createRefusal, denied, parseGrants, personalProject, requiredAccess, roleFor, signUserToken, verifyUserToken, type Grant } from "./auth.js";
-import { addRequest, addUser, audit, bindEmail, ensureAuthSchema, ensureUser, getSetting, grantsFor, hasEmailColumn, kickUser, listUsers, loadKarma, requestEvents, revokeToken, saveKarma, userGrants } from "./store.js";
+import { addRequest, addUser, audit, bindEmail, ensureAuthSchema, ensureUser, getSetting, grantsFor, hasEmailColumn, kickUser, listSecretRules, listUsers, loadKarma, requestEvents, revokeToken, saveKarma, userGrants } from "./store.js";
 import { tuning, TUNING_RANGE } from "../constants.js";
 import { AUTH_PATH, changeTempPassword, checkPassword, checkSecondFactor, clearTotp, consoleUser, createLogin, deleteLogin, generatePassword, setPassword, startAdminAuth, strongPassword, type AdminAuth } from "./admin.js";
 import { USER_PATHS, consoleGet, consolePost } from "./console.js";
@@ -20,7 +21,8 @@ import {
 import { PrestVectorClient } from "../backends/prest.js";
 import { localEmbeddingProvider, useClientVectors } from "../embeddings.js";
 import { cacheKeys, cacheUtils, embeddingCache } from "../cache.js";
-import { vectorRequest } from "../vectorRequest.js";
+import { vectorRequest, type RerankJob } from "../vectorRequest.js";
+import { parseScores } from "../rerank.js";
 import { reembed } from "./reembed.js";
 
 const EMAIL_MIGRATION = "stack/pgvector/migrations/2026-12-pam-users-email.sql";
@@ -144,6 +146,10 @@ async function serve(skipMigrate = false, port = config.PORT) {
         return {} as Record<string, unknown>;
     });
     for (const key of Object.keys(TUNING_RANGE) as Array<keyof typeof tuning>) if (typeof saved[key] === "number") tuning[key] = saved[key] as number;
+    setCustomRules(await listSecretRules().catch(error => {
+        console.error(`pam-server could not load added secret rules, using the built-in ones: ${error instanceof Error ? error.message : error}`);
+        return [];
+    }));
     useClientVectors();
     const client = await connectTools();
     const publicUrl = (process.env.PAM_PUBLIC_URL || `http://localhost:${port}`).replace(/\/+$/, "");
@@ -274,30 +280,33 @@ async function serve(skipMigrate = false, port = config.PORT) {
             if (vectors.size && body.model !== config.EMBEDDING_MODEL) {
                 return send(res, 400, `PAM-server stores ${config.EMBEDDING_MODEL} vectors; set EMBEDDING_MODEL=${config.EMBEDDING_MODEL} on this machine`);
             }
+            const scores = parseScores(body.scores);
+            if (typeof scores === "string") return send(res, 400, scores);
             const onServer = body.embed_on_server === true || !claims.jti;
             const fallback = onServer ? localEmbeddingProvider() : null;
 
             if ([access.caller, ...access.projects].includes(personal)) await ensurePersonal(personal);
             const readable = (project: string) => denied(grants, { level: "r", projects: [project], caller: project }) === null;
             const run = async (dry: boolean) => {
-                const req = { vectors, missing: new Set<string>(), dry, fallback };
+                const req = { vectors, missing: new Set<string>(), dry, fallback, rerank: body.rerank === true, scores, unscored: [] as RerankJob[] };
                 const result: any = await vectorRequest.run(req, () => userContext.run(claims.sub, () => readableContext.run(readable, async () => {
                     if (body.tool !== "recall" && body.tool !== "context") return client.callTool({ name: body.tool, arguments: body.args });
                     const { recall, context } = await import("../recall.js");
                     const text = body.tool === "recall" ? await recall(body.args.project_name, String(body.args.prompt ?? ""), personal) : await context(body.args.project_name);
                     return { content: [{ text }] };
                 })));
-                return { missing: [...req.missing], result };
+                return { missing: [...req.missing], unscored: req.unscored, result };
             };
             const needEmbeddings = (missing: string[]) => send(res, 428, JSON.stringify({ embed: missing }));
             if (!fallback && access.level !== "r") {
                 const dry = await run(true);
                 if (dry.missing.length) return needEmbeddings(dry.missing);
             }
-            const { missing, result } = await run(false);
+            const { missing, unscored, result } = await run(false);
             // shortcut: a write call whose texts change between the dry and the real run can be left half written; rare, revisit if clients report it
             if (missing.length) return needEmbeddings(missing);
             for (const [text, vector] of vectors) cacheUtils.setCached(embeddingCache, cacheKeys.embedding(text), vector);
+            if (unscored.length && !result.isError) return send(res, 428, JSON.stringify({ rerank: unscored }));
             const out = (result.content ?? []).map((c: any) => c.text ?? "").join("\n");
             if (body.tool === "recall" || body.tool === "context") return send(res, 200, out);
             const notices = await scoreCall(karma, body, out, Boolean(result.isError), now);

@@ -3,6 +3,8 @@ import { registerPrestQuery } from "../backends/postgres.js";
 import { execRead, execWrite } from "../backends/prest.js";
 import type { Grant, Role } from "./auth.js";
 import { emptyState, type KarmaState } from "./karma.js";
+import config from "../config.js";
+import type { SecretRule } from "../secretRules.js";
 
 const LOCATION = "auth";
 
@@ -71,6 +73,7 @@ const WRITES: Array<[string, string]> = [
         ON CONFLICT (user_name) DO UPDATE SET state = EXCLUDED.state, updated_at = now()`],
     ["setting_put", `INSERT INTO pam_settings (key, value) VALUES ({{sqlVal "key"}}, {{sqlVal "value"}}::jsonb)
         ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value, updated_at = now()`],
+    ["setting_delete", `DELETE FROM pam_settings WHERE key = {{sqlVal "key"}}`],
     ["request_add", `INSERT INTO pam_requests (user_name, kind, message) SELECT name, {{sqlVal "kind"}}, {{sqlVal "message"}} FROM pam_users WHERE lower(name) = lower({{sqlVal "user"}})
         ON CONFLICT (user_name, kind) WHERE status = 'open' DO UPDATE SET message = EXCLUDED.message, at = now()`],
     ["request_resolve", `UPDATE pam_requests SET status = {{sqlVal "status"}}, resolved_by = {{sqlVal "actor"}}, resolved_at = now() WHERE id = {{sqlVal "id"}}::bigint AND status = 'open'`]
@@ -112,6 +115,8 @@ const LIST_CODE_PROJECTS = `SELECT substr(name, 12) AS project FROM memory_colle
 
 const SETTING_GET = `SELECT value FROM pam_settings WHERE key = {{sqlVal "key"}}`;
 
+const SECRET_RULES = `SELECT value FROM pam_settings WHERE left(key, 12) = 'secret_rule:' ORDER BY key`;
+
 const KARMA_GET = `SELECT state FROM pam_karma WHERE user_name = {{sqlVal "user"}}`;
 
 const TOKEN_STATE = `SELECT jti, user_name, revoked_at FROM pam_tokens WHERE jti = {{sqlVal "jti"}}`;
@@ -126,6 +131,7 @@ export async function ensureAuthSchema(): Promise<void> {
     await registerPrestQuery(LOCATION, "token_state", TOKEN_STATE);
     await registerPrestQuery(LOCATION, "karma_get", KARMA_GET);
     await registerPrestQuery(LOCATION, "setting_get", SETTING_GET);
+    await registerPrestQuery(LOCATION, "secret_rules", SECRET_RULES);
     await registerPrestQuery(LOCATION, "user_grants", USER_GRANTS);
     await registerPrestQuery(LOCATION, "list_users", LIST_USERS);
     await registerPrestQuery(LOCATION, "user_email", USER_EMAIL);
@@ -169,7 +175,7 @@ export async function listUsers(): Promise<Array<{ name: string; created_at: str
         email: row.email ? String(row.email) : null,
         roles: json(row.roles) ?? [],
         tokens: json(row.tokens) ?? [],
-        karma: { ...emptyState(), ...(json(row.karma) ?? {}) }
+        karma: karmaState(String(row.name), json(row.karma))
     }));
 }
 
@@ -187,6 +193,18 @@ export async function getSetting(key: string): Promise<Record<string, unknown>> 
 
 export async function putSetting(key: string, value: Record<string, unknown>): Promise<void> {
     await execWrite(LOCATION, "setting_put", { key, value: JSON.stringify(value) });
+}
+
+export async function listSecretRules(): Promise<SecretRule[]> {
+    return (await execRead(LOCATION, "secret_rules", {})).map(row => json(row.value) as SecretRule);
+}
+
+export async function putSecretRule(rule: SecretRule): Promise<void> {
+    await putSetting(`secret_rule:${rule.id}`, rule);
+}
+
+export async function deleteSecretRule(id: string): Promise<void> {
+    await execWrite(LOCATION, "setting_delete", { key: `secret_rule:${id}` });
 }
 
 export async function audit(actor: string, action: string, target: string, detail: Record<string, unknown> = {}): Promise<void> {
@@ -265,10 +283,16 @@ export async function grantsFor(user: string, jti: string): Promise<Grant[]> {
     return rows.map(row => ({ project: String(row.project), role: row.role as Role }));
 }
 
+/** The admin can be limited and flagged, never banned or kicked; an old ban or kick is dropped on read. */
+function karmaState(user: string, saved: unknown): KarmaState {
+    const state = { ...emptyState(), ...(saved as Partial<KarmaState> ?? {}) };
+    if (user.toLowerCase() !== config.PAM_ADMIN_USER.toLowerCase()) return { ...state, neverBan: false };
+    return { ...state, bansServed: 0, banUntil: null, banSerious: false, kicked: false, banReason: undefined, neverBan: true };
+}
+
 export async function loadKarma(user: string): Promise<KarmaState> {
     const [row] = await execRead(LOCATION, "karma_get", { user });
-    const state = typeof row?.state === "string" ? JSON.parse(row.state) : row?.state;
-    return { ...emptyState(), ...(state ?? {}) };
+    return karmaState(user, json(row?.state));
 }
 
 // shortcut: read-modify-write without a lock, concurrent calls by one user can drop an update; move to SQL increments if that matters.
