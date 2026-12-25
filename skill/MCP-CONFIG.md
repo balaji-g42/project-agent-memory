@@ -61,7 +61,7 @@ Requires the `vector` extension. Tables `memory_collections` and `memory_points`
 | `EMBED_ON` | `local` | Hive client only: `local` embeds on this machine, `server` asks PAM-server to embed; a failed local embed falls back to PAM-server |
 | `ONNX_MODEL_CACHE_DIR` | `~/mcp/project-agent-memory/models` | Where the ONNX model is cached |
 | `ONNX_DTYPE` | `q8` | Quantization: `q8`, `q4`, `fp16`, `fp32` |
-| `RERANK` | `on` | Client only: `on` reorders search results on this machine with a local model, `off` keeps the search order |
+| `RERANK` | `on` | Client only: `on` reorders search results on this machine with a local model, `off` keeps the search order. With the plugin, the **Re-rank search results** switch sets it |
 | `OPENAI_BASE_URL` | `https://api.openai.com/v1` | Endpoint for the `openai` provider |
 | `OPENAI_API_KEY` | unset | Key for the `openai` provider |
 | `GEMINI_API_KEY` | unset | Required by the `gemini` provider |
@@ -100,17 +100,6 @@ VECTOR_DIM=768
 
 `OPENAI_API_KEY` may be omitted for local servers that do not check it.
 
-### Summarization
-
-Long text is summarized before embedding when it exceeds the chunking threshold.
-
-| Variable | Default | Description |
-|----------|---------|-------------|
-| `SUMMARIZER_PROVIDER` | `openrouter` | `openrouter`, `gemini`, `ollama` |
-| `SUMMARIZER_MODEL` | `openai/gpt-oss-20b:free` | Model id |
-| `OLLAMA_API_URL` | `http://localhost:11434` | Used only by the `ollama` summarizer |
-| `OLLAMA_API_KEY` | unset | Used only by the `ollama` summarizer |
-
 ### Caching
 
 | Variable | Default |
@@ -127,7 +116,7 @@ Long text is summarized before embedding when it exceeds the chunking threshold.
   "mcpServers": {
     "mem": {
       "command": "npx",
-      "args": ["-y", "project-agent-memory@4.1.0"],
+      "args": ["-y", "project-agent-memory@4.1.1"],
       "env": {
         "PREST_URL": "http://localhost:3000",
         "PREST_JWT_KEY": "your_prest_jwt_key"
@@ -146,7 +135,7 @@ That is the whole minimum config: ONNX embeddings and `VECTOR_DIM=768` are the d
   "mcpServers": {
     "mem": {
       "command": "npx",
-      "args": ["-y", "project-agent-memory@4.1.0"],
+      "args": ["-y", "project-agent-memory@4.1.1"],
       "env": {
         "PREST_URL": "https://your-prest-host",
         "PREST_JWT_KEY": "your_prest_jwt_key",

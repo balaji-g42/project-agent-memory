@@ -132,7 +132,7 @@ describe('hash chain verify and restore', () => {
         expect(result.restored).toBe(false);
     }, 60000);
 
-    it('session context suggests summarize once a capped type passes 200 entries', async () => {
+    it('session context suggests condensing once a capped type passes 200 entries', async () => {
         const { context } = await import('../src/recall.js');
         expect(JSON.parse(await context(B)).text).not.toContain('Over cap');
         const [created] = await call('memory_create', { project_name: B, items: [{ memory_type: 'progress', content: 'cap seed' }] });

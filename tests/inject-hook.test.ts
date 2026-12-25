@@ -624,6 +624,23 @@ describe('not set up (no config.json)', () => {
         expect(written).toBe(false);
     });
 
+    it.each([
+        ['off', 'false', { PAM_TOKEN: 'k', RERANK: 'on' }, { PAM_TOKEN: 'k', RERANK: 'off' }],
+        ['on', 'true', { PAM_TOKEN: 'k' }, { PAM_TOKEN: 'k', RERANK: 'on' }],
+        ['nothing when it is not set', '${user_config.rerank}', { RERANK: 'off' }, { RERANK: 'off' }]
+    ])('the plugin switch saves RERANK %s and keeps the other keys', (_name, option, before, after) => {
+        const seed = path.resolve('bin', 'seed-config.cjs').replace(/\\/g, '/');
+        const script = `const s = require("${seed}"); s.syncRerank(s.answersFrom(process.env, "CLAUDE_PLUGIN_OPTION_"))`;
+        fs.writeFileSync(configFile, JSON.stringify(before));
+        try {
+            const res = spawnSync('node', ['-e', script], { env: { ...process.env, HOME: home, USERPROFILE: home, CLAUDE_PLUGIN_OPTION_RERANK: option }, encoding: 'utf8' });
+            expect(res.stderr).toBe('');
+            expect(JSON.parse(fs.readFileSync(configFile, 'utf8'))).toEqual(after);
+        } finally {
+            fs.writeFileSync(configFile, '{}');
+        }
+    });
+
     it('seeding never overwrites an existing config.json', () => {
         const seed = path.resolve('bin', 'seed-config.cjs').replace(/\\/g, '/');
         const script = `process.stdout.write(String(require("${seed}").seedConfig({ STORE: "pam-server", PAM_SERVER_URL: "http://x", PAM_TOKEN: "k" }, "1.0.0")))`;

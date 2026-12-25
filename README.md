@@ -28,7 +28,7 @@ A TypeScript MCP (Model Context Protocol) server that gives a coding agent persi
 Run one command in a terminal:
 
 ```bash
-npx -y project-agent-memory@4.1.0 setup
+npx -y project-agent-memory@4.1.1 setup
 ```
 
 On Linux x64, prefix it with `ONNXRUNTIME_NODE_INSTALL_CUDA=skip`. PAM embeds on the CPU, and without the prefix `onnxruntime-node` tries to download a GPU add-on whose link is gone, so the install fails.
@@ -177,10 +177,6 @@ DISTANCE_METRIC=Cosine
 EMBEDDING_PROVIDER=onnx
 EMBEDDING_MODEL=nomic-ai/nomic-embed-text-v1.5
 ONNX_DTYPE=q8
-
-SUMMARIZER_PROVIDER=openrouter
-SUMMARIZER_MODEL=openai/gpt-oss-20b:free
-OPENROUTER_API_KEY=
 ```
 
 The full environment-variable reference, including the Postgres table, is in [`skill/MCP-CONFIG.md`](skill/MCP-CONFIG.md).
@@ -204,7 +200,7 @@ An unrecognized `EMBEDDING_PROVIDER` is a startup error.
 
 - The model (74 MB) downloads in the background when the local model server starts, from this repo's `model-ettin-reranker-68m-v1` release. Until it is there, or if reranking fails or takes over 2.5 seconds, results keep the vector search order.
 - It reads the first 400 characters of each entry.
-- Set `RERANK=off` on a slow machine to turn it off. Searches in the Console are not reranked.
+- To turn it off on a slow machine, run `/plugin configure pam@balaji-g42` and switch **Re-rank search results** off, then restart Claude Code. The switch is saved as `RERANK` in `config.json`. Without the plugin, set `RERANK=off`. Searches in the Console are not reranked.
 - PAM-server must run `migrate` once for keyword search. An older PAM-server ignores the reranker.
 
 ### Local model server
@@ -254,7 +250,6 @@ Edges are stored in the same collection as ordinary points of type `knowledgeLin
 `project_name`, `op`:
 - `export` - optional `memory_types`. Returns the memory bank as markdown.
 - `import` - `markdown` in this server's own export format. Returns `{ imported, errors, timestamp }`.
-- `summarize` - `content`. Returns a condensed version, for shrinking a long text before storing it.
 - `create_collection` - creates an empty memory bank for `project_name`. Every other tool returns an error instead of creating a missing bank, so the model confirms the name with the user first. Set `AUTO_CREATE_COLLECTIONS=true` to restore implicit creation. Errors if the bank already exists. New banks are public; through a PAM-server the creator becomes the project's admin.
 - `list_projects` - the other projects whose memory you can see.
 - `set_visibility` - `visibility` `public` | `private`, the project default (an entry's own `private` flag wins). Through a PAM-server both directions need `admin` on the project; `rw` is enough to switch a single entry with `private` on `memory_update`.
@@ -373,8 +368,7 @@ project-agent-memory/
 │   ├── codegraph/            # tree-sitter extraction and per-language queries
 │   └── mcp_tools/
 │       ├── memoryBankTools.ts
-│       ├── codeGraph.ts
-│       └── summarizer.ts
+│       └── codeGraph.ts
 ├── bin/                      # server.cjs launcher, grammar fetch, version sync
 ├── dist/                     # Compiled output (generated)
 ├── tests/                    # Jest suites (all-tools, hive, setup, code-graph, hooks, cache, chunking)

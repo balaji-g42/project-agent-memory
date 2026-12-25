@@ -178,7 +178,7 @@ Arguments (every call also takes project_name; ? = optional):
   memory_delete  {ids:[id]}
   memory_context {active_context?:{...}, product_context?:{...}}
   memory_graph   {op: link|neighbors|unlink, edges?:[{from_id, to_id, relation}], id?, depth?}
-  memory_admin   {op: summarize|history|export|list_projects|..., ids?, memory_types?}
+  memory_admin   {op: history|export|list_projects|..., ids?, memory_types?}
   code_graph     {op: query|index|stats, query?, depth?, root?}`
   : `exposed as ${prefix}* tools (memory_create, memory_read, ` +
   `memory_update, memory_delete, memory_context, memory_graph, memory_admin, code_graph).`;
@@ -716,7 +716,15 @@ function onSessionStart(payload) {
   return MEMORY_RULES(name, memorySetup(), launcher) + context + migrated + updateNotice() + approvalNote(launcher);
 }
 
+function applyRerankOption() {
+  try {
+    const seed = require(path.join(__dirname, "..", "bin", "seed-config.cjs"));
+    seed.syncRerank(seed.answersFrom(process.env, "CLAUDE_PLUGIN_OPTION_"));
+  } catch {}
+}
+
 function modelServerNote() {
+  applyRerankOption();
   let status;
   try {
     status = JSON.parse(execCli(["models"], "", MODELS_TIMEOUT_MS));

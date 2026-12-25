@@ -2,7 +2,7 @@
   "name": "pam",
   "displayName": "PAM - Project Agent Memory",
   "description": "Persistent, semantically searchable agent memory backed by PostgreSQL/pgvector, with memory-first session hooks and a mandatory commit-logging Stop hook.",
-  "version": "4.1.0",
+  "version": "4.1.1",
   "author": { "name": "Balaji.G" },
   "homepage": "https://github.com/balaji-g42/project-agent-memory",
   "repository": "https://github.com/balaji-g42/project-agent-memory",
@@ -32,6 +32,12 @@
       "title": "Access key",
       "description": "Your access key from your PAM-server admin. The admin copies their own from <PAM-server URL>/ui/console, Settings > Create key > Copy key. Local: leave empty until the local stack is up.",
       "sensitive": true
+    },
+    "rerank": {
+      "type": "boolean",
+      "title": "Re-rank search results",
+      "description": "On: a small local model puts the best memories first. It uses 400 to 500 MB of memory while in use, together with the embedding model, once per computer. Off: results keep the plain search order. Restart Claude Code after a change.",
+      "default": true
     }
   },
   "mcpServers": {
@@ -41,7 +47,8 @@
       "env": {
         "PAM_SEED_STORE": "${user_config.store}",
         "PAM_SEED_PAM_SERVER_URL": "${user_config.pam_server_url}",
-        "PAM_SEED_PAM_TOKEN": "${user_config.pam_token}"
+        "PAM_SEED_PAM_TOKEN": "${user_config.pam_token}",
+        "PAM_SEED_RERANK": "${user_config.rerank}"
       }
     }
   }

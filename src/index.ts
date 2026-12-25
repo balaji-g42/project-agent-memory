@@ -32,7 +32,6 @@ import {
     exportMemoryToMarkdown,
     importMemoryFromMarkdown
 } from "./mcp_tools/memoryBankTools.js";
-import { summarizeText } from "./mcp_tools/summarizer.js";
 import { indexCodeGraph, checkNodes, storeCodeGraph, queryCodeGraph, codeGraphStats } from "./mcp_tools/codeGraph.js";
 import { CallToolRequestSchema } from "@modelcontextprotocol/sdk/types.js";
 import { forward, isRemote } from "./remote.js";
@@ -276,15 +275,14 @@ server.registerTool('memory_graph', {
 });
 
 server.registerTool('memory_admin', {
-    description: "Maintenance operations. op=export dumps the memory bank as markdown, op=import loads markdown produced by export, op=summarize condenses a long text before storing it, op=delete_collection permanently deletes the entire memory bank for a project, op=create_collection creates an empty memory bank for a new project (other tools refuse to create one implicitly: confirm the project name with the user first). op=list_projects lists other projects you can read; op=set_visibility sets this project's default; op=verify checks the hash chain of entries by id; op=list_archive, restore, purge and history manage entries other projects deleted or edited here.",
+    description: "Maintenance operations. op=export dumps the memory bank as markdown, op=import loads markdown produced by export, op=delete_collection permanently deletes the entire memory bank for a project, op=create_collection creates an empty memory bank for a new project (other tools refuse to create one implicitly: confirm the project name with the user first). op=list_projects lists other projects you can read; op=set_visibility sets this project's default; op=verify checks the hash chain of entries by id; op=list_archive, restore, purge and history manage entries other projects deleted or edited here.",
     inputSchema: z.object({
         project_name: z.string().describe("Project name, case-sensitive"),
-        op: z.enum(["export", "import", "summarize", "delete_collection", "create_collection", "list_projects", "set_visibility", "list_archive", "restore", "purge", "history", "verify"]).describe("Admin operation"),
+        op: z.enum(["export", "import", "delete_collection", "create_collection", "list_projects", "set_visibility", "list_archive", "restore", "purge", "history", "verify"]).describe("Admin operation"),
         author: z.string().optional().describe("op=list_archive: only entries deleted by this person"),
         since: z.string().optional().describe("op=list_archive: only entries deleted at or after this ISO timestamp"),
         memory_types: z.array(memoryTypeSchema).optional().describe("op=export: types to include; defaults to the structured contexts, decisions and progress"),
         markdown: z.string().optional().describe("op=import: markdown in this server's export format"),
-        content: z.string().optional().describe("op=summarize: text to condense"),
         ids: z.array(z.string()).optional().describe("op=restore, purge, history, verify: entry ids"),
         visibility: z.enum(["public", "private"]).optional().describe("op=set_visibility: project default")
     })
@@ -320,8 +318,7 @@ server.registerTool('memory_admin', {
     if (params.op === "delete_collection") {
         return text({ deleted: await deleteCollection(params.project_name) });
     }
-    if (!params.content) throw new Error("op=summarize requires content");
-    return text(await summarizeText(params.content));
+    throw new Error(`Unknown op: ${params.op}`);
 });
 
 server.registerTool('code_graph', {

@@ -78,7 +78,7 @@ Minimum config - the server runs via `npx`, embeds locally with ONNX, and needs 
   "mcpServers": {
     "mem": {
       "command": "npx",
-      "args": ["-y", "project-agent-memory@4.1.0"],
+      "args": ["-y", "project-agent-memory@4.1.1"],
       "env": {
         "PREST_URL": "http://localhost:3000",
         "PREST_JWT_KEY": "your_prest_jwt_key"
@@ -119,7 +119,7 @@ Eight tools, all taking `project_name`:
 | `memory_delete` | Delete entries by id: permanent in your own project, archived in another |
 | `memory_context` | Read, and optionally patch, product context / active context / system patterns |
 | `memory_graph` | `link` / `neighbors` / `unlink` - typed edges between entries and traversal over them |
-| `memory_admin` | `export` / `import` / `summarize`, collection ops, hive ops (`list_projects`, `set_visibility`, `list_archive`, `restore`, `purge`, `history`, `verify`) |
+| `memory_admin` | `export` / `import`, collection ops, hive ops (`list_projects`, `set_visibility`, `list_archive`, `restore`, `purge`, `history`, `verify`) |
 | `code_graph` | `query` / `index` / `stats` - code structure graph (symbols, callers, callees) of a repo |
 
 The four CRUD tools take arrays, so a single write and a batch write are the same call.
