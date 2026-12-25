@@ -1,0 +1,47 @@
+name: Watch embedding model
+
+# Releases a copy of the embedding model when its files change on Hugging Face.
+# PAM keeps the version pinned in src/embeddings/modelFiles.ts: a changed model makes vectors that do not match the stored ones.
+on:
+  schedule:
+    - cron: '17 4 * * 1'
+  workflow_dispatch:
+
+concurrency: model-watch
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      GH_REPO: ${{ github.repository }}
+      MODEL: nomic-ai/nomic-embed-text-v1.5
+      TAG: model-nomic-embed-text-v1.5
+    steps:
+      - name: Release the model if its files changed
+        run: |
+          set -euo pipefail
+          rev=$(curl -sSf --retry 3 "https://huggingface.co/api/models/$MODEL" | jq -r .sha)
+          [[ $rev =~ ^[0-9a-f]{40}$ ]] || { echo "::error::unexpected revision from Hugging Face"; exit 1; }
+          last=$(gh api --paginate "repos/$GH_REPO/releases" --jq ".[] | select(.draft | not) | select(.tag_name | startswith(\"$TAG\")) | [.published_at, .tag_name] | @tsv" | sort | tail -n 1 | cut -f 2)
+          [[ -n $last ]] || { echo "::error::no $TAG release found"; exit 1; }
+          mkdir model
+          for f in config.json tokenizer.json tokenizer_config.json onnx/model_quantized.onnx; do
+            curl -sSfL --retry 3 -o "model/${f##*/}" "https://huggingface.co/$MODEL/resolve/$rev/$f"
+          done
+          new=$(cd model && sha256sum * | awk '{print $2, $1}' | LC_ALL=C sort)
+          old=$(gh release view "$last" --json assets -q '.assets[] | select(.name != "LICENSE") | .name + " " + (.digest | ltrimstr("sha256:"))' | LC_ALL=C sort)
+          if [[ $new == "$old" ]]; then echo "No change since $last"; exit 0; fi
+          gh release download "$last" -p LICENSE -D model
+          {
+            echo "Unmodified copies from https://huggingface.co/$MODEL at revision $rev, by Nomic AI, Apache License 2.0 (see LICENSE)."
+            echo
+            echo "PAM does not use this release yet. To switch, update the release URL, sizes and SHA-256 values in src/embeddings/modelFiles.ts, and check whether stored memories must be embedded again."
+            echo
+            echo '```'
+            echo "$new"
+            echo '```'
+          } > notes.md
+          gh release create "$TAG-${rev:0:7}" --latest=false --title "Embedding model nomic-embed-text-v1.5 (${rev:0:7})" --notes-file notes.md model/*

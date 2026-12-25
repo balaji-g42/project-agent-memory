@@ -7,9 +7,10 @@ import { timingSafeEqual } from "node:crypto";
 import { createInterface } from "node:readline";
 import config from "../config.js";
 import { buildFlags } from "../buildFlags.js";
+import { setCustomRules } from "../secretRules.js";
 import { readableContext, userContext } from "../identity.js";
 import { PERSONAL_PREFIX, createRefusal, denied, parseGrants, personalProject, requiredAccess, roleFor, signUserToken, verifyUserToken, type Grant } from "./auth.js";
-import { addRequest, addUser, audit, bindEmail, ensureAuthSchema, ensureUser, getSetting, grantsFor, hasEmailColumn, kickUser, listUsers, loadKarma, requestEvents, revokeToken, saveKarma, userGrants } from "./store.js";
+import { addRequest, addUser, audit, bindEmail, ensureAuthSchema, ensureUser, getSetting, grantsFor, hasEmailColumn, kickUser, listSecretRules, listUsers, loadKarma, requestEvents, revokeToken, saveKarma, userGrants } from "./store.js";
 import { tuning, TUNING_RANGE } from "../constants.js";
 import { AUTH_PATH, changeTempPassword, checkPassword, checkSecondFactor, clearTotp, consoleUser, createLogin, deleteLogin, generatePassword, setPassword, startAdminAuth, strongPassword, type AdminAuth } from "./admin.js";
 import { USER_PATHS, consoleGet, consolePost } from "./console.js";
@@ -144,6 +145,10 @@ async function serve(skipMigrate = false, port = config.PORT) {
         return {} as Record<string, unknown>;
     });
     for (const key of Object.keys(TUNING_RANGE) as Array<keyof typeof tuning>) if (typeof saved[key] === "number") tuning[key] = saved[key] as number;
+    setCustomRules(await listSecretRules().catch(error => {
+        console.error(`pam-server could not load added secret rules, using the built-in ones: ${error instanceof Error ? error.message : error}`);
+        return [];
+    }));
     useClientVectors();
     const client = await connectTools();
     const publicUrl = (process.env.PAM_PUBLIC_URL || `http://localhost:${port}`).replace(/\/+$/, "");

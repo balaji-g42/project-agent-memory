@@ -1,5 +1,6 @@
 import EmbeddingProviderBase from "./providerBase.js";
 import config from "../config.js";
+import { fetchReleaseModel, RELEASE_MODEL } from "./modelFiles.js";
 
 type FeatureExtractor = (
     texts: string[],
@@ -18,6 +19,7 @@ async function getExtractor(): Promise<FeatureExtractor> {
             console.error(
                 `Loading ONNX embedding model ${config.EMBEDDING_MODEL} (dtype=${config.ONNX_DTYPE}); first run downloads the model.`
             );
+            if (config.EMBEDDING_MODEL === RELEASE_MODEL && config.ONNX_DTYPE === "q8") await fetchReleaseModel();
             const extractor = await pipeline("feature-extraction", config.EMBEDDING_MODEL, {
                 dtype: config.ONNX_DTYPE as "q8"
             });

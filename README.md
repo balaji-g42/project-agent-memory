@@ -136,7 +136,9 @@ For a team, run PAM-server in front of pREST (the `pam-server` service in the sa
 - `code_graph` is open to every verified user on any project.
 - pREST lets only two users in: `admin` (migrate and the user, role and token tables) and `pam-server-app` (memory queries only). Table endpoints are closed.
 - Embeddings: the client's `EMBED_ON` key picks where text is embedded. With `local` (the default) the client embeds on its own machine (ONNX, q8 by default) and sends the vectors with each call: PAM-server answers `428` with the texts it needs, the client embeds them and repeats the call. With `server`, or when local embedding fails, PAM-server embeds with its own provider (for example TEI through `EMBEDDING_PROVIDER=openai` and `OPENAI_BASE_URL`); Console edits always embed on PAM-server. PAM-server refuses client vectors from a different `EMBEDDING_MODEL` or of the wrong size.
-- Admin: `PAM_ADMIN_USER` on pam-server is the admin's user name, `admin` when not set. Only that user may purge archives, delete other users' entries, and receive a kicked-off user's public memory.
+- Admin: `PAM_ADMIN_USER` on pam-server is the admin's user name, `admin` when not set. Only that user may purge archives, delete other users' entries, and receive a kicked-off user's public memory. The admin can be limited and flagged, but is never banned or kicked.
+- Standing in the Console: under Users, the admin opens Standing to see what caused each flag, reset the standing to good (their own included), or ban a user for a set time with a reason. Kick out is under Manage. An admin ban is not lifted by a public entry and does not count towards a kick-off.
+- Secret scan: a write that looks like a secret is refused. PAM-server uses the text rules of [gitleaks](https://github.com/gitleaks/gitleaks) 8.30.1 plus a few built-in patterns. Under Settings, Secret rules, the admin can upload a gitleaks `.toml` or `.json` file or add one rule. Rules that need a file path or other rules are skipped, and base64-encoded text is not decoded.
 - Give and take (karma): each public entry earns 1 karma. After 3 private writes with no public share, the response carries `PAM_FORCED_SYNC` and the plugin hook asks the agent to run `/memory-sync`. Refusing the sync (reported by the hook in auto mode, or seen as the next hive read with the sync still pending) bans hive reads for 5 hours; 3 forced syncs in a row do the same. Bans double while earlier bans are active. A public entry lifts a minor ban.
 - Serious flags (secret upload, access to a project with no role, memory tampering) ban at once. High (20 karma) and Highest (100 karma) halve minor bans while no serious flag is active. Minor flags expire after 90 days, serious ones after 1 year.
 - Every response carries the user's standing: good, limited, very limited, at risk, or stranger. A fully private project cannot read other projects.
@@ -189,7 +191,7 @@ The full environment-variable reference, including the Postgres table, is in [`s
 
 | Provider | Notes |
 |----------|-------|
-| `onnx` (default) | In-process CPU inference. `nomic-ai/nomic-embed-text-v1.5`, 768 dims, ~140MB at `q8`, downloaded once into `~/mcp/project-agent-memory/models` so `npx` runs reuse it |
+| `onnx` (default) | In-process CPU inference. `nomic-ai/nomic-embed-text-v1.5`, 768 dims, ~140MB at `q8`, downloaded once from this repo's `model-nomic-embed-text-v1.5` release into `~/mcp/project-agent-memory/models` so `npx` runs reuse it |
 | `openai` | Any endpoint speaking `/v1/embeddings`. Set `OPENAI_BASE_URL`; for Ollama use `http://localhost:11434/v1` |
 | `gemini` | Requires `GEMINI_API_KEY` |
 | `openrouter` | Requires `OPENROUTER_API_KEY` |

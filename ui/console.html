@@ -321,6 +321,43 @@
       <p id="tuning-saved" class="muted" role="status"></p>
       <button type="submit" class="primary" data-busy="Saving">Save settings</button>
     </form>
+    <h3>Secret rules</h3>
+    <div class="card settings-card">
+      <p class="muted">PAM refuses to store text that looks like a secret. <span id="rules-count"></span> Add your own rules in gitleaks format; they apply to the next write.</p>
+      <ul id="rule-list" class="key-list"></ul>
+      <p id="rules-error" class="error" role="alert"></p>
+      <form id="rule-file-form" class="rule-form" novalidate>
+        <div class="field">
+          <label for="rule-file">Rule file</label>
+          <input id="rule-file" type="file" accept=".toml,.json" aria-describedby="rule-file-hint">
+          <p id="rule-file-hint" class="hint">A gitleaks .toml or .json file, up to 1 MB. A rule with the same name replaces the one you added before.</p>
+        </div>
+        <p class="error" role="alert"></p>
+        <div id="rule-file-result" role="status"></div>
+        <button type="submit" class="ghost bordered" data-busy="Uploading">Upload file</button>
+      </form>
+      <form id="rule-form" class="rule-form" novalidate>
+        <div class="settings-grid">
+          <div class="field">
+            <label for="rule-id">Rule name</label>
+            <input id="rule-id" autocomplete="off" autocapitalize="none" spellcheck="false" maxlength="100" placeholder="acme-api-key">
+          </div>
+          <div class="field">
+            <label for="rule-keywords">Keywords (optional)</label>
+            <input id="rule-keywords" autocomplete="off" autocapitalize="none" spellcheck="false" placeholder="acme_, acme-key" aria-describedby="rule-keywords-hint">
+            <p id="rule-keywords-hint" class="hint">Separate with commas. The rule runs only on text with one of these.</p>
+          </div>
+        </div>
+        <div class="field">
+          <label for="rule-regex">Regex</label>
+          <input id="rule-regex" class="mono" autocomplete="off" autocapitalize="none" spellcheck="false" placeholder="\bacme_[a-z0-9]{32}\b" aria-describedby="rule-regex-hint">
+          <p id="rule-regex-hint" class="hint">Go regex, as gitleaks uses. A write that matches is refused and counts as a serious flag for its user.</p>
+        </div>
+        <p class="error" role="alert"></p>
+        <p id="rule-saved" class="muted" role="status"></p>
+        <button type="submit" class="primary" data-busy="Adding">Add rule</button>
+      </form>
+    </div>
     <h3>Karma and bans</h3>
     <div class="card settings-card">
       <p class="muted">Set when the server image is built. Shown here to read only.</p>
@@ -369,7 +406,6 @@
         <p id="signin-note-user" class="hint"></p>
         <div class="row-actions">
           <button type="button" class="ghost bordered" data-action="reset-password">Reset password</button>
-          <button type="button" class="ghost bordered" data-action="reset-ban" hidden>Lift ban</button>
         </div>
         <h3>Account email</h3>
         <p id="email-note" class="hint"></p>
@@ -392,6 +428,40 @@
       <button type="button" class="ghost" data-action="close-dialog">Cancel</button>
       <button type="submit" class="primary" data-busy="Saving">Add user</button>
     </footer>
+  </form>
+</dialog>
+
+<dialog id="standing-dialog" class="sheet" aria-labelledby="standing-title">
+  <form id="standing-form" method="dialog" novalidate>
+    <header class="sheet-head">
+      <h2 id="standing-title"></h2>
+      <button type="button" class="icon-button" data-action="close-dialog" aria-label="Close" title="Close"><svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M6 6l12 12M18 6L6 18"/></svg></button>
+    </header>
+    <div class="sheet-body">
+      <p id="standing-now"></p>
+      <section class="manage" aria-labelledby="standing-causes">
+        <h3 id="standing-causes">What caused it</h3>
+        <ul id="standing-flags" class="key-list"></ul>
+        <div class="row-actions">
+          <button type="button" class="ghost bordered" data-action="reset-standing">Reset standing</button>
+        </div>
+      </section>
+      <section id="ban-section" class="manage" aria-labelledby="ban-title">
+        <h3 id="ban-title">Ban</h3>
+        <p class="hint">A ban stops them reading other projects' memory. Their own projects keep working. To remove someone completely, use Kick out under Manage.</p>
+        <div class="field">
+          <label for="ban-hours">Length</label>
+          <select id="ban-hours"><option value="5">5 hours</option><option value="24">1 day</option><option value="168">1 week</option><option value="720">30 days</option><option value="8760">1 year</option></select>
+        </div>
+        <div class="field">
+          <label for="ban-reason">Reason</label>
+          <input id="ban-reason" autocomplete="off" maxlength="300" aria-describedby="ban-reason-hint">
+          <span id="ban-reason-hint" class="hint">They see this reason.</span>
+        </div>
+        <p class="error" role="alert"></p>
+        <div class="row-actions"><button type="submit" class="ghost bordered danger">Ban</button></div>
+      </section>
+    </div>
   </form>
 </dialog>
 

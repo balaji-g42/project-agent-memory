@@ -21,6 +21,8 @@ jobs:
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
       - run: npm run build
+      - name: Download the embedding model once, before the tests run in parallel
+        run: node --input-type=module -e 'await (await import("./dist/embeddings/modelFiles.js")).fetchReleaseModel()'
 
       - name: Start Postgres and pREST
         working-directory: stack/pgvector

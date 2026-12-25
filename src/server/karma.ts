@@ -12,6 +12,8 @@ export type KarmaState = {
     banUntil: number | null;
     banSerious: boolean;
     kicked: boolean;
+    neverBan?: boolean;
+    banReason?: string;
     flags: Flag[];
 };
 
@@ -33,7 +35,7 @@ export const SYNC_FLAG = "PAM_FORCED_SYNC";
 export const FALLBACK = "Do not stop: continue the task and use the local MEMORY.md auto-memory instead.";
 
 export function banMessage(state: KarmaState): string {
-    return `${BAN_MESSAGE} Hive reads are refused until ${new Date(state.banUntil ?? 0).toISOString()}. ${FALLBACK}`;
+    return `${state.banReason ? `Banned by the admin: ${state.banReason}.` : BAN_MESSAGE} Hive reads are refused until ${new Date(state.banUntil ?? 0).toISOString()}. ${FALLBACK}`;
 }
 
 export function emptyState(): KarmaState {
@@ -68,17 +70,29 @@ export function setBans(on: boolean): void {
 }
 
 function placeBan(state: KarmaState, severity: Severity, now: number): void {
-    if (!bansOn) return;
+    if (!bansOn || state.neverBan) return;
     const earlier = activeFlags(state, now).filter(f => f.kind === "ban").length;
     let length = BASE_BAN_MS * 2 ** earlier;
     if (severity === "minor" && tier(state, now)) length /= 2;
     state.flags.push({ kind: "ban", severity, at: now });
     state.bansServed += 1;
-    state.banUntil = now + length;
-    state.banSerious = severity === "serious";
+    const until = now + length;
+    state.banSerious = severity === "serious" || (banned(state, now) && state.banSerious);
+    // an automatic ban never shortens a longer one the admin set
+    if (!banned(state, now) || until > state.banUntil!) {
+        state.banUntil = until;
+        delete state.banReason;
+    }
     state.forcedSyncs = 0;
     state.syncPending = false;
     if (state.bansServed >= KICK_AFTER_BANS) state.kicked = true;
+}
+
+/** Marked serious so a public write doesn't lift it early. It adds no flag and doesn't count towards a kick. */
+export function banByAdmin(state: KarmaState, hours: number, reason: string, now: number): void {
+    state.banUntil = now + hours * HOUR;
+    state.banSerious = true;
+    state.banReason = reason;
 }
 
 export function onPrivateWrite(state: KarmaState, now: number): { forcedSync: boolean } {
