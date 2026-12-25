@@ -116,7 +116,7 @@ VECTOR_DIM=768
   "mcpServers": {
     "mem": {
       "command": "npx",
-      "args": ["-y", "project-agent-memory@4.1.1"],
+      "args": ["-y", "project-agent-memory@4.1.2"],
       "env": {
         "PREST_URL": "http://localhost:3000",
         "PREST_JWT_KEY": "your_prest_jwt_key"
@@ -135,7 +135,7 @@ That is the whole minimum config: ONNX embeddings and `VECTOR_DIM=768` are the d
   "mcpServers": {
     "mem": {
       "command": "npx",
-      "args": ["-y", "project-agent-memory@4.1.1"],
+      "args": ["-y", "project-agent-memory@4.1.2"],
       "env": {
         "PREST_URL": "https://your-prest-host",
         "PREST_JWT_KEY": "your_prest_jwt_key",

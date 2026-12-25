@@ -1,7 +1,7 @@
 import { readFile } from "fs/promises";
 import { join } from "path";
 import config from "./config.js";
-import { idleModel, LOW_MEMORY_SESSION } from "./embeddings/idleModel.js";
+import { idleModel } from "./embeddings/idleModel.js";
 import { hasReleaseModel, RERANK_MODEL } from "./embeddings/modelFiles.js";
 import type { RerankJob, RerankScores } from "./vectorRequest.js";
 
@@ -56,7 +56,7 @@ const withScorer = idleModel(async () => {
     env.cacheDir = config.ONNX_MODEL_CACHE_DIR;
     const [tokenizer, model, head] = await Promise.all([
         AutoTokenizer.from_pretrained(RERANK_MODEL.id),
-        AutoModel.from_pretrained(RERANK_MODEL.id, { dtype: "fp32", model_file_name: "model_quint8_avx2", session_options: { intraOpNumThreads: THREADS, ...LOW_MEMORY_SESSION } }),
+        AutoModel.from_pretrained(RERANK_MODEL.id, { dtype: "fp32", model_file_name: "model_quint8_avx2", session_options: { intraOpNumThreads: THREADS } }),
         scoringHead()
     ]);
     const score: Scorer = async (query, docs) => {
