@@ -85,11 +85,20 @@ Installing from `/plugin` opens a dialog (needs Claude Code v2.1.271 or later):
 
 The answers are used once: on first start, a URL and key write `~/mcp/project-agent-memory/config.json`, which is the only file PAM reads afterwards. With `local` and no key yet, Claude offers at session start to start the stack, then tells you to copy the key from the Console into `/plugin configure pam@balaji-g42`. With a missing URL or key, Claude tells you what to fill in. Change values later with `/plugin configure pam@balaji-g42` only before `config.json` exists; after that, edit it or run `npx -y project-agent-memory setup --modify --pam-token <key>`.
 
-Updates: third-party marketplaces do not auto-update by default. Turn it on once with `/plugin marketplace configure balaji-g42`, or in `settings.json`:
+Updates: third-party marketplaces do not auto-update by default. Turn it on once in `~/.claude/settings.json`. If your `/plugin` screen shows an auto-update switch under **Marketplaces**, that works too:
 
 ```json
-{ "pluginMarketplaceSettings": { "balaji-g42": { "autoUpdate": true } } }
+{
+  "extraKnownMarketplaces": {
+    "balaji-g42": {
+      "source": { "source": "github", "repo": "balaji-g42/project-agent-memory" },
+      "autoUpdate": true
+    }
+  }
+}
 ```
+
+Claude Code then updates PAM within about 10 minutes of your first message in a session. The new version loads after `/reload-plugins` or the next start.
 
 Or update by hand with `/plugin marketplace update balaji-g42` then `/plugin update pam@balaji-g42`. A new plugin version is only seen when `version` in `.claude-plugin/plugin.json` changes, so bump it on every release.
 
