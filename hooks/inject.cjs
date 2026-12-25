@@ -2,12 +2,14 @@ const fs = require("fs");
 const os = require("os");
 const path = require("path");
 const { execFileSync, spawn } = require("child_process");
+const { pathToFileURL } = require("url");
 
 const JSON_EVENTS = new Set(["SessionStart", "UserPromptSubmit", "PreToolUse", "PostToolUse", "Stop"]);
 
 const STATE_DIR = path.join(os.homedir(), ".claude", "state");
 const STATE_PREFIX = "pam-";
 const MAX_REMINDERS = 2;
+const SAVING_GRACE_MS = 60000;
 const CONTEXT_TIMEOUT_MS = 20000;
 const RECALL_TIMEOUT_MS = 8000;
 const INDEX_TIMEOUT_MS = 7200000;
@@ -379,12 +381,45 @@ function clearSentinel(payload) {
   if (pending) {
     try {
       fs.mkdirSync(STATE_DIR, { recursive: true });
-      fs.writeFileSync(loggedPath(payload), pending.sha || "", "utf8");
+      if (pending.sha) fs.writeFileSync(loggedPath(payload), pending.sha, "utf8");
     } catch {}
   }
   try {
     fs.unlinkSync(sentinelPath(payload));
   } catch {}
+}
+
+function strict(payload) {
+  return /^(default|acceptEdits)$/.test(payload.permission_mode || "") && !/^sdk/.test(process.env.CLAUDE_CODE_ENTRYPOINT || "");
+}
+
+function phaseLabel(phase) {
+  return phase.sha ? `commit ${phase.sha} "${phase.subject || ""}"` : `plan step "${phase.subject || ""}"`;
+}
+
+function missedNote(phase) {
+  return (phase.missed || []).length ? ` Also not saved yet, include them: ${phase.missed.join("; ")}.` : "";
+}
+
+function raisePhase(payload, phase) {
+  const previous = readSentinel(payload);
+  const raised = { ...phase, at: Date.now(), blocks: 0, missed: previous ? [...(previous.missed || []), phaseLabel(previous)] : [] };
+  writeSentinel(payload, raised);
+  return missedNote(raised);
+}
+
+function settleWrites(payload) {
+  const file = statePath(`wrote-${safeName(payload.session_id || "default")}`);
+  let started;
+  try {
+    started = Number(fs.readFileSync(file, "utf8"));
+    fs.unlinkSync(file);
+  } catch {
+    return;
+  }
+  const pending = readSentinel(payload);
+  if (pending && started < (pending.at || 0)) resetTurns(payload);
+  else clearSentinel(payload);
 }
 
 function emit(event, value) {
@@ -446,6 +481,52 @@ function cliPath() {
   if (fs.existsSync(local)) return local;
   const version = pamVersion();
   return version ? installedCli(version) : null;
+}
+
+function writeLauncher(cli) {
+  if (!cli) return null;
+  const file = statePath("cli.cjs");
+  const body = `const fs = require("fs");
+const path = require("path");
+const started = Date.now();
+process.on("exit", (code) => {
+  const session = (process.env.CLAUDE_CODE_SESSION_ID || "").replace(/[^A-Za-z0-9_.-]/g, "_");
+  if (code || !session || process.argv[2] !== "call" || !/^memory_(create|update)$/.test(process.argv[3] || "")) return;
+  try {
+    fs.writeFileSync(path.join(__dirname, "${STATE_PREFIX}wrote-" + session), String(started), "utf8");
+  } catch {}
+});
+import(${JSON.stringify(pathToFileURL(cli).href)});
+`;
+  try {
+    if (!fs.existsSync(file) || fs.readFileSync(file, "utf8") !== body) {
+      fs.mkdirSync(STATE_DIR, { recursive: true });
+      fs.writeFileSync(file, body, "utf8");
+    }
+    return file.replace(/\\/g, "/");
+  } catch {
+    return cli;
+  }
+}
+
+function approvalNote(launcher) {
+  if (!launcher || /^sdk/.test(process.env.CLAUDE_CODE_ENTRYPOINT || "")) return "";
+  const rules = ["memory_create", "memory_update", "memory_context"].map((tool) => `Bash(node "${launcher}" call ${tool} *)`);
+  const settings = path.join(os.homedir(), ".claude", "settings.json");
+  let allowed = [];
+  try {
+    allowed = JSON.parse(fs.readFileSync(settings, "utf8")).permissions.allow || [];
+  } catch {}
+  const asked = statePath("allow-asked");
+  if (rules.every((rule) => allowed.includes(rule)) || fs.existsSync(asked)) return "";
+  try {
+    fs.mkdirSync(STATE_DIR, { recursive: true });
+    fs.writeFileSync(asked, "", "utf8");
+  } catch {}
+  return (
+    "\n\nPAM APPROVAL (asked once): ask the user whether background memory saves may run without a prompt. Only on a yes, add these " +
+    `exact strings to permissions.allow in ${settings}, changing nothing else:\n${JSON.stringify(rules, null, 2)}\nOn a no, change nothing.`
+  );
 }
 
 function execCli(args, input, timeout) {
@@ -630,7 +711,8 @@ function onSessionStart(payload) {
   } catch {
     context = "\n\nLOADED CONTEXT: unavailable - call memory_context for this project.";
   }
-  return MEMORY_RULES(name, memorySetup(), cliPath()) + context + migrated + updateNotice();
+  const launcher = writeLauncher(cliPath());
+  return MEMORY_RULES(name, memorySetup(), launcher) + context + migrated + updateNotice() + approvalNote(launcher);
 }
 
 const LEFT_OFF_START = "<!-- PAM:left-off start -->";
@@ -819,7 +901,7 @@ function promptContext(payload, prompt) {
 
 function onUserPromptSubmit(payload) {
   const prompt = String(payload.prompt || "").trim();
-  const commit = commitNote(payload);
+  const commit = phaseNote(payload);
   if (isVault()) return commit ? { hookSpecificOutput: { hookEventName: "UserPromptSubmit", additionalContext: commit } } : "";
   countTurn(payload);
   const context = [commit, flushNote(payload), promptContext(payload, prompt)].filter(Boolean).join("\n");
@@ -899,7 +981,7 @@ function onPreToolUse(payload) {
     );
   }
   if (/^(Edit|Write|MultiEdit)$/.test(payload.tool_name || "")) {
-    return PLAN_FILE.test((payload.tool_input || {}).file_path || "") ? PLAN_RULE : "";
+    return PLAN_FILE.test((payload.tool_input || {}).file_path || "") ? PLAN_RULE + planPhaseNote(payload) : "";
   }
   if (isVault()) return "";
   if (fs.existsSync(codeGraphUsedPath(payload))) return "";
@@ -928,6 +1010,36 @@ function onPreToolUse(payload) {
         (stats.error ? ` The last background index failed: ${stats.error}` : ""),
     },
   };
+}
+
+function planPhaseNote(payload) {
+  if (strict(payload)) return "";
+  const input = payload.tool_input || {};
+  const edits = input.edits || [input];
+  let before = edits.map((e) => e.old_string || "").join("\n");
+  let after = edits.map((e) => e.new_string || "").join("\n");
+  if (payload.tool_name === "Write") {
+    after = input.content || "";
+    try {
+      before = fs.readFileSync(input.file_path, "utf8");
+    } catch {}
+  }
+  const done = (text) => text.split(/\r?\n/).filter((line) => line.includes("**Done**"));
+  const was = done(before);
+  const now = done(after);
+  const step = now.length > was.length && now.find((line) => !was.includes(line));
+  if (!step) return "";
+  const shas = [readLoggedSha(payload), (readSentinel(payload) || {}).sha].filter(Boolean);
+  if (shas.some((sha) => step.includes(sha))) return "";
+  const phase = { sha: "", subject: step.trim().slice(0, 120), project: projectName(projectRoot(payload)) };
+  const missed = raisePhase(payload, phase);
+  return (
+    ` PHASE DONE: ${phaseLabel(phase)}. Once this edit lands, ` +
+    (isVault()
+      ? `record it in ${notePath(phase.project, "Progress.md")}`
+      : `save it with memory_create for project_name '${phase.project}', memory_type "progress", in the background`) +
+    `, and keep working.${missed}`
+  );
 }
 
 function startIndex(name, root) {
@@ -1003,7 +1115,12 @@ function onPostToolUse(payload) {
     return "";
   }
   if (cliTool) {
-    clearSentinel(payload);
+    if (input.run_in_background || (payload.tool_response || {}).backgroundTaskId) {
+      const pending = readSentinel(payload);
+      if (pending) writeSentinel(payload, { ...pending, saving: Date.now() });
+    } else {
+      clearSentinel(payload);
+    }
     return forcedSyncNotice(payload);
   }
 
@@ -1053,15 +1170,16 @@ function onPostToolUse(payload) {
   const files = git(cwd, ["show", "--stat", "--format=", "HEAD"]);
   const branch = git(cwd, ["rev-parse", "--abbrev-ref", "HEAD"]);
   const unpushed = branch ? git(cwd, ["log", "--oneline", "@{u}..HEAD"]) : "";
-  if (sha === readLoggedSha(payload)) return "";
+  if (sha === readLoggedSha(payload) || sha === (readSentinel(payload) || {}).sha) return "";
 
   const name = projectName(projectRoot(payload));
   if (vault) ensureProjectNotes(name);
-  writeSentinel(payload, { sha, subject, project: name, blocks: 0 });
+  const missed = raisePhase(payload, { sha, subject, project: name });
+  const when = strict(payload) ? "now, before any further tool call or reply," : "now, in the background where you can, and keep working,";
 
   let context = vault
     ? `MANDATORY, NOT ADVISORY: commit ${sha} "${subject}" just landed on '${branch}' in project ` +
-      `'${name}'. Record it in the memory vault now, before any further tool call or reply, by editing ` +
+      `'${name}'. Record it in the memory vault ${when} by editing ` +
       `the notes in ${projectDir(name)}:\n` +
       `  - Progress.md: prepend a '## ${today()} - ${subject}' section - five lines max: commit ` +
       `id, scope, verification, push status, what is still open.\n` +
@@ -1073,7 +1191,7 @@ function onPostToolUse(payload) {
       `A single Progress.md entry is the normal case.\n\nCommit stat:\n${files}\n`
     :
     `MANDATORY, NOT ADVISORY: commit ${sha} "${subject}" just landed on '${branch}' in project ` +
-    `'${name}'. Record it in memory now, before any further tool call or reply, by calling memory_create ` +
+    `'${name}'. Record it in memory ${when} by calling memory_create ` +
     `for project_name '${name}':\n` +
     `  - memory_type "progress": five lines max - commit id, scope, verification, push status, ` +
     `what is still open.\n` +
@@ -1084,6 +1202,7 @@ function onPostToolUse(payload) {
     `  - Plan file: if this commit finishes a step in docs/plan-*.md, mark that step **Done** (${sha}) on its own line.\n` +
     `A single progress entry is the normal case.\n\nCommit stat:\n${files}\n`;
 
+  if (missed) context += `\n${missed.trim()}\n`;
   if (unpushed) context += `\nUnpushed commits on this branch:\n${unpushed}\n`;
   return context;
 }
@@ -1115,56 +1234,70 @@ function onPostToolUseFailure(payload) {
   return "";
 }
 
-// Never blocks Stop: a block hijacks unattended and scripted runs. The reminder rides on the next prompt.
+function flushText(payload) {
+  return (
+    `save what settled earlier and is not in memory yet, with memory_create for project_name '${projectName(projectRoot(payload))}': ` +
+    "decisions as decisionLog, reusable rules as systemPatterns, finished or blocked work as progress, one idea per entry."
+  );
+}
+
 function flushNote(payload) {
   const turns = readTurns(payload);
   if (turns <= FLUSH_TURNS) return "";
   resetTurns(payload);
   return (
-    `PAM flush: ${turns - 1} turns since the last memory write. Alongside this prompt, save what settled ` +
-    `earlier and is not in memory yet, with memory_create for project_name '${projectName(projectRoot(payload))}': ` +
-    "decisions as decisionLog, reusable rules as systemPatterns, finished or blocked work as progress, one idea " +
-    "per entry. If nothing new settled, skip it without comment and carry on with the prompt."
+    `PAM flush: ${turns - 1} turns since the last memory write. Alongside this prompt, ${flushText(payload)} ` +
+    "If nothing new settled, skip it without comment and carry on with the prompt."
   );
 }
 
-// Never blocks Stop: an unlogged commit is re-raised on the next prompt, at most MAX_REMINDERS times.
-function commitNote(payload) {
+function logText(pending) {
+  return isVault()
+    ? `edit ${notePath(pending.project || "", "Progress.md")} - five lines max: what was done, the files it touched, ` +
+        "what it fixes, how it was verified, and whether it is pushed. Prepend it as a new dated section, do not rewrite " +
+        "existing entries. If the vault path is not writable, say so in one line."
+    : `call memory_create for project_name '${pending.project || ""}', memory_type "progress" - five lines max: what was ` +
+        "done, the files it touched, what it fixes, how it was verified, and whether it is pushed. If the memory server " +
+        "is unreachable, say so in one line. If it says the memory bank does not exist, ask the user whether to create " +
+        "it; do not create it yourself.";
+}
+
+function phaseNote(payload) {
   const pending = readSentinel(payload);
-  if (!pending) return "";
-
-  const reminders = Number(pending.blocks || 0);
-  const { sha = "", subject = "", project = "" } = pending;
-  const vault = isVault();
-
-  if (reminders >= MAX_REMINDERS) {
-    clearSentinel(payload);
-    return vault
-      ? `Commit ${sha} was never logged to the memory vault after ${MAX_REMINDERS} reminders. Dropping the ` +
-        "reminder - tell the user once, in one line, to log it manually or check whether the vault path is writable."
-      : `Commit ${sha} was never logged to memory after ${MAX_REMINDERS} reminders. Dropping the reminder - ` +
-        "tell the user once, in one line, to log it manually, check whether the memory MCP server is reachable, " +
-        `or whether the memory bank for project '${project}' exists.`;
-  }
-
-  pending.blocks = reminders + 1;
-  writeSentinel(payload, pending);
-
-  if (vault) {
+  const reminders = pending ? Number(pending.blocks || 0) : 0;
+  if (!pending || reminders > MAX_REMINDERS || Date.now() - (pending.saving || 0) < SAVING_GRACE_MS) return "";
+  writeSentinel(payload, { ...pending, blocks: reminders + 1 });
+  const where = isVault() ? "the memory vault" : "memory";
+  if (reminders === MAX_REMINDERS) {
     return (
-      `REMINDER: commit ${sha} "${subject}" is not recorded in the memory vault yet. Alongside this ` +
-      `prompt, edit ${notePath(project, "Progress.md")} - five lines max: the commit id and subject, the ` +
-      "files it touched, what it fixes, how it was verified, and whether it is pushed. Prepend it as a new " +
-      "dated section, do not rewrite existing entries. If the vault path is not writable, say so in one line."
+      `${phaseLabel(pending)} was never logged to ${where} after ${MAX_REMINDERS} reminders. Tell the user once, in one line, ` +
+      "and carry on; it is raised again when the next phase ends."
     );
   }
-  return (
-    `REMINDER: commit ${sha} "${subject}" is not recorded in memory yet. Alongside this prompt, call ` +
-    `memory_create for project_name '${project}', memory_type "progress" - five lines max: the commit id ` +
-    "and subject, the files it touched, what it fixes, how it was verified, and whether it is pushed. If the " +
-    "memory MCP server is unreachable, say so in one line. If it says the memory bank does not exist, ask the " +
-    "user whether to create it; do not create it yourself."
-  );
+  return `REMINDER: ${phaseLabel(pending)} is not recorded in ${where} yet. Alongside this prompt, ${logText(pending)}${missedNote(pending)}`;
+}
+
+// Blocks once per phase or flush, in attended manual sessions only: a block hijacks unattended and scripted runs.
+function onStop(payload) {
+  if (!strict(payload) || payload.stop_hook_active) return "";
+  if ((payload.background_tasks || []).some((task) => CLI_CALL.test(task.command || ""))) return "";
+  const pending = readSentinel(payload);
+  if (pending && !pending.blocked) {
+    writeSentinel(payload, { ...pending, blocked: true });
+    return {
+      decision: "block",
+      reason: `BLOCKED: ${phaseLabel(pending)} is not recorded in ${isVault() ? "the memory vault" : "memory"}. Before ending, ${logText(pending)}${missedNote(pending)}`,
+    };
+  }
+  const turns = readTurns(payload);
+  if (turns < FLUSH_TURNS || isVault()) return "";
+  resetTurns(payload);
+  return {
+    decision: "block",
+    reason:
+      `PAM flush: ${turns} turns since the last memory write. Before ending, ${flushText(payload)} ` +
+      "If nothing new settled, say so in one line and stop.",
+  };
 }
 
 const HANDLERS = {
@@ -1174,6 +1307,7 @@ const HANDLERS = {
   PostToolUse: onPostToolUse,
   PostToolUseFailure: onPostToolUseFailure,
   PermissionDenied: onPermissionDenied,
+  Stop: onStop,
   SessionEnd: onSessionEnd,
 };
 
@@ -1186,7 +1320,9 @@ function main(raw) {
   }
   const handler = HANDLERS[payload.hook_event_name || ""];
   if (handler && payload.hook_event_name !== "SessionStart" && !isConfigured()) return;
-  if (handler) emit(payload.hook_event_name, handler(payload));
+  if (!handler) return;
+  settleWrites(payload);
+  emit(payload.hook_event_name, handler(payload));
 }
 
 module.exports = { writeLeftOff };
