@@ -1,4 +1,5 @@
 import { describe, it, expect } from '@jest/globals';
+import { describeWith } from './needs.js';
 import { execFileSync } from 'child_process';
 import { existsSync } from 'fs';
 import path from 'path';
@@ -74,7 +75,7 @@ describe('idle model', () => {
 });
 
 const cache = process.env.ONNX_MODEL_CACHE_DIR!;
-const model = RERANK_MODEL.files.every(f => existsSync(path.join(cache, RERANK_MODEL.id, f.path))) ? describe : describe.skip;
+const model = describeWith(RERANK_MODEL.files.every(f => existsSync(path.join(cache, RERANK_MODEL.id, f.path))), 'the reranker model files');
 
 model('rerank model', () => {
     const run = (job: unknown, budget: number) => execFileSync('node', ['--input-type=module', '-e',

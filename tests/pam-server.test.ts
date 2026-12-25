@@ -1,4 +1,5 @@
 import { describe, it, expect, beforeAll, afterAll } from '@jest/globals';
+import { describeWith } from './needs.js';
 import { spawn, execFileSync, type ChildProcess } from 'child_process';
 import { homedir } from 'os';
 import { createServer } from 'http';
@@ -82,7 +83,7 @@ describe('pam-server auth', () => {
     });
 });
 
-const live = process.env.PREST_URL ? describe : describe.skip;
+const live = describeWith(process.env.PREST_URL, 'PREST_URL');
 
 live('pam-server over HTTP', () => {
     const PORT = 18787;

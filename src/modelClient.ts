@@ -24,8 +24,8 @@ export interface ModelStatus { pid: number; rerank: RerankState }
 
 const id = createHash("sha256")
     .update(JSON.stringify([homedir(), version, config.EMBEDDING_MODEL, config.ONNX_DTYPE, config.VECTOR_DIM, config.ONNX_MODEL_CACHE_DIR, config.RERANK]))
-    .digest("hex").slice(0, 16);
-export const MODEL_SOCKET = process.platform === "win32" ? `\\\\.\\pipe\\pam-models-${id}` : join(DATA_DIR, `models-${id}.sock`);
+    .digest("hex").slice(0, 12);
+export const MODEL_SOCKET = process.platform === "win32" ? `\\\\.\\pipe\\pam-models-${id}` : join(homedir(), "mcp", `pam-${id}.sock`);
 
 const sleep = (ms: number) => new Promise<void>(resolve => { setTimeout(resolve, ms); });
 
