@@ -191,7 +191,7 @@ The full environment-variable reference, including the Postgres table, is in [`s
 
 | Provider | Notes |
 |----------|-------|
-| `onnx` (default) | In-process CPU inference. `nomic-ai/nomic-embed-text-v1.5`, 768 dims, ~140MB at `q8`, downloaded once into `~/mcp/project-agent-memory/models` so `npx` runs reuse it |
+| `onnx` (default) | In-process CPU inference. `nomic-ai/nomic-embed-text-v1.5`, 768 dims, ~140MB at `q8`, downloaded once from this repo's `model-nomic-embed-text-v1.5` release into `~/mcp/project-agent-memory/models` so `npx` runs reuse it |
 | `openai` | Any endpoint speaking `/v1/embeddings`. Set `OPENAI_BASE_URL`; for Ollama use `http://localhost:11434/v1` |
 | `gemini` | Requires `GEMINI_API_KEY` |
 | `openrouter` | Requires `OPENROUTER_API_KEY` |
