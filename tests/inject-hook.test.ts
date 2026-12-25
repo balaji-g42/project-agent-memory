@@ -3,6 +3,7 @@ import { spawnSync } from 'child_process';
 import fs from 'fs';
 import os from 'os';
 import path from 'path';
+import { pathToFileURL } from 'url';
 
 const HOOK = path.resolve('hooks', 'inject.cjs');
 const HOOKS_JSON = path.resolve('hooks', 'hooks.json');
@@ -392,7 +393,7 @@ describe('turn-count flush', () => {
         run({ hook_event_name: 'UserPromptSubmit', session_id: 't1', cwd: project, prompt: 'x', ...extra }, env);
     const context = (out: string) => (out ? JSON.parse(out).hookSpecificOutput?.additionalContext ?? out : '');
 
-    it('never blocks Stop, and adds the flush reminder to the 9th prompt after 8 turns with no memory write', () => {
+    it('does not block Stop outside manual mode, and adds the flush reminder to the 9th prompt after 8 turns with no memory write', () => {
         for (let i = 0; i < 8; i++) expect(context(prompt())).not.toContain('PAM flush');
         expect(fs.readFileSync(state('turns-t1'), 'utf8')).toBe('8');
         expect(stop()).toBe('');
@@ -430,7 +431,7 @@ describe('unlogged commit reminder', () => {
     const prompt = () => run({ hook_event_name: 'UserPromptSubmit', session_id: 'c1', cwd: project, prompt: 'x' });
     const context = (out: string) => (out ? JSON.parse(out).hookSpecificOutput?.additionalContext ?? '' : '');
 
-    it('never blocks Stop, reminds on the next two prompts, then drops the reminder', () => {
+    it('does not block Stop outside manual mode, reminds on the next two prompts, then goes quiet but keeps the phase', () => {
         fs.writeFileSync(state(sentinel), JSON.stringify({ sha: 'abc1234', subject: 'fix x', project: projectName, blocks: 0 }));
         expect(run({ hook_event_name: 'Stop', session_id: 'c1', cwd: project })).toBe('');
         const first = context(prompt());
@@ -438,12 +439,116 @@ describe('unlogged commit reminder', () => {
         expect(first).toContain(`project_name '${projectName}'`);
         expect(context(prompt())).toContain('REMINDER: commit abc1234');
         expect(context(prompt())).toContain('never logged to memory after 2 reminders');
-        expect(exists(sentinel)).toBe(false);
+        expect(exists(sentinel)).toBe(true);
         expect(context(prompt())).not.toContain('abc1234');
     });
 
-    it('hooks.json no longer registers a Stop hook', () => {
-        expect(JSON.parse(fs.readFileSync(HOOKS_JSON, 'utf8')).hooks.Stop).toBeUndefined();
+    it('hooks.json registers the Stop hook', () => {
+        expect(JSON.parse(fs.readFileSync(HOOKS_JSON, 'utf8')).hooks.Stop).toHaveLength(1);
+    });
+});
+
+describe('strict logging in manual mode, phase logging in auto mode', () => {
+    const sentinel = 'pending-commit-m1.json';
+    const pend = (extra: Record<string, any> = {}) => fs.writeFileSync(state(sentinel), JSON.stringify({ sha: 'abc1234', subject: 'fix x', project: projectName, blocks: 0, ...extra }));
+    const pending = () => JSON.parse(fs.readFileSync(state(sentinel), 'utf8'));
+    const stop = (permission_mode: string, extra: Record<string, any> = {}, env: Record<string, string> = {}) =>
+        run({ hook_event_name: 'Stop', session_id: 'm1', cwd: project, permission_mode, ...extra }, { CLAUDE_CODE_ENTRYPOINT: 'cli', ...env });
+    const save = 'node "/x/pam-cli.cjs" call memory_create \'{}\'';
+    const backgroundSave = () => run({ hook_event_name: 'PostToolUse', session_id: 'm1', cwd: project, tool_name: 'Bash', tool_input: { command: save, run_in_background: true }, tool_response: { backgroundTaskId: 'b1' } });
+    const planEdit = (permission_mode: string, new_string: string) =>
+        run({ hook_event_name: 'PreToolUse', session_id: 'm1', cwd: project, permission_mode, tool_name: 'Edit', tool_input: { file_path: path.join(project, 'docs', 'plan-x.md'), old_string: '1. **Open.** Step one', new_string } }, { CLAUDE_CODE_ENTRYPOINT: 'cli' });
+
+    it.each(['default', 'acceptEdits'])('%s mode blocks Stop once per unlogged commit', (mode) => {
+        pend();
+        const out = JSON.parse(stop(mode));
+        expect(out.decision).toBe('block');
+        expect(out.reason).toContain('commit abc1234 "fix x" is not recorded in memory');
+        expect(stop(mode)).toBe('');
+    });
+
+    it('default mode blocks Stop once after 8 turns with no memory write', () => {
+        fs.writeFileSync(state('turns-m1'), '8');
+        expect(JSON.parse(stop('default')).reason).toContain('PAM flush: 8 turns');
+        expect(stop('default')).toBe('');
+    });
+
+    it.each(['auto', 'bypassPermissions', 'dontAsk', 'plan'])('%s mode never blocks Stop', (mode) => {
+        pend();
+        fs.writeFileSync(state('turns-m1'), '20');
+        expect(stop(mode)).toBe('');
+    });
+
+    it('does not block a scripted run, a continued Stop, or a save still running', () => {
+        pend();
+        expect(stop('default', {}, { CLAUDE_CODE_ENTRYPOINT: 'sdk-cli' })).toBe('');
+        expect(stop('default', { stop_hook_active: true })).toBe('');
+        expect(stop('default', { background_tasks: [{ id: 'b1', type: 'shell', status: 'running', command: save }] })).toBe('');
+        expect(pending().blocked).toBeUndefined();
+    });
+
+    it('a background save counts only after the launcher records success', () => {
+        pend({ at: 1000 });
+        backgroundSave();
+        expect(exists(sentinel)).toBe(true);
+        fs.writeFileSync(state('wrote-m1'), '2000');
+        expect(stop('default')).toBe('');
+        expect(exists(sentinel)).toBe(false);
+        expect(exists('wrote-m1')).toBe(false);
+    });
+
+    it('a save that started before the commit does not count for it', () => {
+        pend({ at: 3000 });
+        fs.writeFileSync(state('wrote-m1'), '2000');
+        expect(JSON.parse(stop('default')).decision).toBe('block');
+    });
+
+    it('auto mode raises a phase when a plan step is marked Done and carries unsaved phases along', () => {
+        pend();
+        const note = JSON.parse(planEdit('auto', '1. **Done** Step one')).hookSpecificOutput.additionalContext;
+        expect(note).toContain('PHASE DONE: plan step "1. **Done** Step one"');
+        expect(note).toContain('commit abc1234 "fix x"');
+        expect(pending().missed).toEqual(['commit abc1234 "fix x"']);
+    });
+
+    it('a Done step that cites the pending commit, or manual mode, raises no extra phase', () => {
+        pend();
+        expect(planEdit('auto', '1. **Done** (abc1234) Step one')).not.toContain('PHASE DONE');
+        expect(planEdit('default', '1. **Done** Step one')).not.toContain('PHASE DONE');
+    });
+});
+
+describe('launcher and saved approval', () => {
+    const start = (env: Record<string, string> = {}) =>
+        JSON.parse(run({ hook_event_name: 'SessionStart', session_id: 'l1', cwd: project }, { CLAUDE_CODE_ENTRYPOINT: 'cli', PAM_VERSION: '9.9.9', ...env })).hookSpecificOutput.additionalContext;
+
+    it('asks once for the three save tools and puts the launcher in the rules', () => {
+        const first = start();
+        const launcher = state('cli.cjs').replace(/\\/g, '/');
+        expect(first).toContain(`node "${launcher}" call <tool>`);
+        const rules = JSON.parse(first.slice(first.indexOf('[\n  "Bash('), first.indexOf('\nOn a no')));
+        expect(rules).toEqual(['memory_create', 'memory_update', 'memory_context'].map((t) => `Bash(node "${launcher}" call ${t} *)`));
+        expect(start()).not.toContain('PAM APPROVAL');
+    });
+
+    it('does not ask in a scripted run', () => {
+        expect(start({ CLAUDE_CODE_ENTRYPOINT: 'sdk-cli' })).not.toContain('PAM APPROVAL');
+        expect(exists('allow-asked')).toBe(false);
+    });
+
+    it('records a save only when the CLI exits 0', () => {
+        start();
+        const real = fs.readFileSync(state('cli.cjs'), 'utf8');
+        const call = (body: string, tool: string) => {
+            const fake = path.join(home, 'fake-launch.cjs');
+            fs.writeFileSync(fake, body);
+            fs.writeFileSync(state('cli.cjs'), real.replace(/import\(.*\);/, () => `import(${JSON.stringify(pathToFileURL(fake).href)});`));
+            spawnSync('node', [state('cli.cjs'), 'call', tool, '{}'], { env: { ...process.env, HOME: home, USERPROFILE: home, CLAUDE_CODE_SESSION_ID: 'l1' } });
+            return exists('wrote-l1');
+        };
+        expect(call('process.exit(1)', 'memory_create')).toBe(false);
+        expect(call('', 'memory_read')).toBe(false);
+        expect(call('', 'memory_create')).toBe(true);
     });
 });
 

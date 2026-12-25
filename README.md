@@ -66,7 +66,7 @@ Setup does all of this for you. Install by hand only if you cannot run it; you n
 
 #### Claude Code plugin
 
-Bundles the MCP server, the agent skill, and memory-first session hooks (detects `git commit`, nudges the agent to log it, re-reminds on the next prompt until it does) in one install.
+Bundles the MCP server, the agent skill, and memory-first session hooks (detects `git commit` and finished plan steps and gets them logged, see [Memory logging](#memory-logging)) in one install.
 
 The repo is its own marketplace (`balaji-g42`). Inside Claude Code:
 
@@ -259,6 +259,12 @@ Plugin hooks built on it:
 
 The hooks only act on the graph after a first `op=index`.
 
+### Memory logging
+- **Manual modes** (`default`, `acceptEdits`): the `Stop` hook blocks the end of a turn once per unlogged commit, and once after 8 turns with no memory write.
+- **Other modes** (`auto`, `bypassPermissions`, `dontAsk`, `plan`) and scripted runs (`claude -p`, Agent SDK): nothing is blocked. Each commit, and each `docs/*plan*.md` step newly marked `**Done**`, asks for a background save. An unsaved phase is reminded on the next two prompts, then raised again when the next phase ends.
+- A background save counts only when it exits successfully. `SessionStart` writes a launcher, `~/.claude/state/pam-cli.cjs`, that runs the current CLI and records that success.
+- The plugin asks once whether saves may run without a prompt. On a yes, three rules for that launcher (`memory_create`, `memory_update`, `memory_context`) go into `permissions.allow` in `~/.claude/settings.json`. The path does not change between releases. Delete `~/.claude/state/pam-allow-asked` to be asked again.
+
 ### Migrating Qdrant data into Postgres
 
 `skill/migrate-qdrant-to-pgvector.mjs` is a one-time, one-way copy of every point in a Qdrant collection into the Postgres backend's schema, through the same pREST endpoint the server itself uses. Use it once if you have memory in Qdrant from an older setup or from `memory-qdrant-mcp` v2.x.
@@ -355,7 +361,7 @@ project-agent-memory/
 │   └── plugin.json           # Plugin manifest (name, skill path, MCP server)
 ├── hooks/
 │   ├── hooks.json            # SessionStart / UserPromptSubmit / PreToolUse / PostToolUse wiring
-│   └── inject.cjs            # Context injection, prompt recall, code-graph reindex, commit auto-logging + next-prompt reminders
+│   └── inject.cjs            # Context injection, prompt recall, code-graph reindex, commit and plan-step logging, Stop hook for manual mode
 ├── commands/
 │   └── memory-sync.md        # /memory-sync
 ├── .mcp.json                 # Plugin's bundled MCP server registration
