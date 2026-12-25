@@ -58,9 +58,19 @@ function seedConfig(answers, version) {
   return true;
 }
 
+function syncRerank(answers) {
+  const wanted = { true: "on", false: "off" }[clean(answers.RERANK)];
+  const config = readConfig();
+  if (!wanted || !config || config.RERANK === wanted) return false;
+  const part = `${CONFIG_FILE}.${process.pid}.part`;
+  fs.writeFileSync(part, JSON.stringify({ ...config, RERANK: wanted }, null, 2) + "\n", { encoding: "utf8", mode: 0o600 });
+  fs.renameSync(part, CONFIG_FILE);
+  return true;
+}
+
 function answersFrom(env, prefix) {
-  const keys = ["STORE", "PAM_SERVER_URL", "PAM_TOKEN"];
+  const keys = ["STORE", "PAM_SERVER_URL", "PAM_TOKEN", "RERANK"];
   return Object.fromEntries(keys.map((k) => [k, env[prefix + k]]));
 }
 
-module.exports = { CONFIG_FILE, seedConfig, migrateConfig, needsMigration, readConfig, answersFrom, clean };
+module.exports = { CONFIG_FILE, seedConfig, migrateConfig, syncRerank, needsMigration, readConfig, answersFrom, clean };

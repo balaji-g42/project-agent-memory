@@ -716,7 +716,15 @@ function onSessionStart(payload) {
   return MEMORY_RULES(name, memorySetup(), launcher) + context + migrated + updateNotice() + approvalNote(launcher);
 }
 
+function applyRerankOption() {
+  try {
+    const seed = require(path.join(__dirname, "..", "bin", "seed-config.cjs"));
+    seed.syncRerank(seed.answersFrom(process.env, "CLAUDE_PLUGIN_OPTION_"));
+  } catch {}
+}
+
 function modelServerNote() {
+  applyRerankOption();
   let status;
   try {
     status = JSON.parse(execCli(["models"], "", MODELS_TIMEOUT_MS));

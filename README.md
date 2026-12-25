@@ -28,7 +28,7 @@ A TypeScript MCP (Model Context Protocol) server that gives a coding agent persi
 Run one command in a terminal:
 
 ```bash
-npx -y project-agent-memory@4.1.0 setup
+npx -y project-agent-memory@4.1.1 setup
 ```
 
 On Linux x64, prefix it with `ONNXRUNTIME_NODE_INSTALL_CUDA=skip`. PAM embeds on the CPU, and without the prefix `onnxruntime-node` tries to download a GPU add-on whose link is gone, so the install fails.
@@ -200,7 +200,7 @@ An unrecognized `EMBEDDING_PROVIDER` is a startup error.
 
 - The model (74 MB) downloads in the background when the local model server starts, from this repo's `model-ettin-reranker-68m-v1` release. Until it is there, or if reranking fails or takes over 2.5 seconds, results keep the vector search order.
 - It reads the first 400 characters of each entry.
-- Set `RERANK=off` on a slow machine to turn it off. Searches in the Console are not reranked.
+- To turn it off on a slow machine, run `/plugin configure pam@balaji-g42` and switch **Re-rank search results** off, then restart Claude Code. The switch is saved as `RERANK` in `config.json`. Without the plugin, set `RERANK=off`. Searches in the Console are not reranked.
 - PAM-server must run `migrate` once for keyword search. An older PAM-server ignores the reranker.
 
 ### Local model server

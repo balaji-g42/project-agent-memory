@@ -2,7 +2,7 @@
 const { spawn } = require("child_process");
 const os = require("os");
 const path = require("path");
-const { CONFIG_FILE, seedConfig, migrateConfig, answersFrom } = require("./seed-config.cjs");
+const { CONFIG_FILE, seedConfig, migrateConfig, syncRerank, answersFrom } = require("./seed-config.cjs");
 
 const { publishedVersion: version } = require(path.join(__dirname, "..", "package.json"));
 
@@ -10,6 +10,12 @@ const answers = answersFrom(process.env, "PAM_SEED_");
 for (const key of Object.keys(process.env).filter((k) => k.startsWith("PAM_SEED_"))) delete process.env[key];
 if (seedConfig(answers, version)) console.error(`PAM: config written to ${CONFIG_FILE} from the plugin install dialog`);
 else if (migrateConfig(answers)) console.error(`PAM: ${CONFIG_FILE} moved from pREST to PAM-server, old copy kept as config.json.bak`);
+
+try {
+  if (syncRerank(answers)) console.error(`PAM: re-ranking setting saved to ${CONFIG_FILE}`);
+} catch (error) {
+  console.error(`PAM: re-ranking setting not saved: ${error.message}`);
+}
 
 const child = spawn("npx", ["-y", `project-agent-memory@${version}`], {
   cwd: os.homedir(),
