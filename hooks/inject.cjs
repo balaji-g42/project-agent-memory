@@ -202,7 +202,8 @@ RULES:
      When the entry fixes, replaces, implements or explains a recalled entry, pass links:
      [{to_id: <recalled id>, relation}] in the same memory_create item.
   2. Focus changed: memory_context with active_context to patch it.
-  3. Finding code: code_graph op=query (symbol, callers, callees) before Grep, Glob or Read.
+  3. Finding code: code_graph op=query (symbol, callers, callees) before Grep or Read,
+     when the project has a code graph.
   4. This memory is primary. If it fails (HTTP 530, bank missing, tools unavailable, hive ban,
      "hive disconnected"): say so in one line, never stop the task, use the local auto-memory
      folder (~/.claude/projects/<project>/memory, MEMORY.md) only then, and copy those entries
@@ -581,6 +582,45 @@ function readCodeStats(name) {
   }
 }
 
+// Same extensions as src/codegraph/languages.ts; tests/inject-hook.test.ts checks they match.
+const CODE_EXTS = new Set(
+  ".ts .mts .cts .tsx .js .mjs .cjs .jsx .py .java .rs .go .cs .kt .kts .dart .swift .c .h .cc .cpp .cxx .hpp .hh .hxx .php .rb .lua".split(" ")
+);
+const CODE_TYPES = new Set("ts typescript js py python java rust go cs csharp kotlin dart swift c cpp php ruby lua".split(" "));
+const SKIP_DIRS = new Set([".git", "node_modules", "dist", "build", ".venv", "__pycache__"]);
+const MAX_WALK = 5000;
+
+const isCode = (file) => CODE_EXTS.has(path.extname(file));
+const hasGraph = (stats) => Boolean(stats && stats.indexed && stats.nodes !== 0);
+
+function hasCode(root) {
+  if (path.resolve(root) === path.resolve(os.homedir())) return false;
+  try {
+    return execFileSync("git", ["ls-files", "-z", "--cached", "--others", "--exclude-standard"], {
+      cwd: root, encoding: "utf8", timeout: 3000, maxBuffer: 256 * 1024 * 1024, windowsHide: true, stdio: ["ignore", "pipe", "ignore"],
+    }).split("\0").some(isCode);
+  } catch {}
+  // shortcut: a non-git folder with over MAX_WALK entries counts as no code, run code_graph op=index by hand there
+  const queue = [root];
+  let seen = 0;
+  let found = false;
+  while (queue.length) {
+    const dir = queue.shift();
+    let entries = [];
+    try {
+      entries = fs.readdirSync(dir, { withFileTypes: true });
+    } catch {}
+    for (const entry of entries) {
+      // A nested repo means this folder holds several projects, so it is not one code base.
+      if (++seen > MAX_WALK || entry.name === ".git") return false;
+      if (entry.isDirectory()) {
+        if (!SKIP_DIRS.has(entry.name)) queue.push(path.join(dir, entry.name));
+      } else if (isCode(entry.name)) found = true;
+    }
+  }
+  return found;
+}
+
 function newerVersion(latest, installed) {
   const a = String(latest).split(".").map(Number);
   const b = String(installed).split(".").map(Number);
@@ -701,10 +741,16 @@ function onSessionStart(payload) {
   let context = "";
   try {
     const loaded = JSON.parse(runCli(["context", name], "", CONTEXT_TIMEOUT_MS));
-    writeCodeStats(name, loaded.code);
-    const code = loaded.code.indexed
-      ? `Code graph: ${loaded.code.nodes} nodes indexed; it re-indexes after each Edit/Write.`
-      : "Code graph: not indexed.";
+    // Any verified user can read a code graph, so only projects that already have a memory bank are indexed unasked.
+    const bank = !loaded.text.includes("productContext: {}\nactiveContext: {}\nsystemPatterns: []");
+    writeCodeStats(name, { ...loaded.code, bank });
+    let code = "Code graph: none for this folder; use Grep, Glob and Read.";
+    if (hasGraph(loaded.code)) {
+      code = `Code graph: ${loaded.code.nodes} nodes indexed; it re-indexes after each Edit/Write.`;
+    } else if (bank && hasCode(cwd)) {
+      startIndex(name, cwd);
+      code = "Code graph: indexing in the background; use Grep, Glob and Read until it is ready.";
+    }
     context = `\n\n${code}\n\nLOADED CONTEXT:\n${loaded.text}`;
     try {
       writeLeftOff(memoryDirOf(payload), loaded.text);
@@ -1008,32 +1054,59 @@ function onPreToolUse(payload) {
     return PLAN_FILE.test((payload.tool_input || {}).file_path || "") ? PLAN_RULE + planPhaseNote(payload) : "";
   }
   if (isVault()) return "";
-  if (fs.existsSync(codeGraphUsedPath(payload))) return "";
-  const name = projectName(projectRoot(payload));
-  const stats = readCodeStats(name);
-  if (!stats || !stats.indexed) {
-    const nudged = statePath(`nudged-${safeName(payload.session_id || "default")}`);
-    if (fs.existsSync(nudged)) return "";
-    try {
-      fs.mkdirSync(STATE_DIR, { recursive: true });
-      fs.writeFileSync(nudged, "", "utf8");
-    } catch {}
-    return (
-      `The code graph for ${name} is not indexed. Run code_graph op=index root=${projectRoot(payload)} now; Grep/Glob/Read are ` +
-      "allowed until it finishes, then code_graph op=query comes first."
+  return graphGate(payload);
+}
+
+function inGraph(root, file) {
+  const rel = path.relative(root, file);
+  return !path.isAbsolute(rel) && !rel.split(/[\\/]/).some((part) => part === ".." || SKIP_DIRS.has(part));
+}
+
+function grepsCode(input, root, cwd) {
+  const target = path.resolve(cwd, input.path || "");
+  if (!inGraph(root, target)) return false;
+  if (input.type) return CODE_TYPES.has(input.type);
+  if (path.extname(target) && target !== path.resolve(root) && !isCode(target)) return false;
+  const glob = (input.glob || "").split("/").pop();
+  return !/\.[\w{]/.test(glob) || glob.match(/\w+/g).some((word) => CODE_EXTS.has(`.${word}`));
+}
+
+const SYMBOL =
+  /^\^?(?:\\[bs][*+]?)*((?:function|class|def|interface|enum|struct|fn|func)(?:\s|\\s[*+]?)+)?([A-Za-z_]\w{2,})(?:\\b)?(\\\()?$/;
+
+// The symbol names in a pattern such as "fooBar|def baz"; empty when any part is plain text or a wider regex.
+function symbolsIn(pattern) {
+  const names = String(pattern || "").split(/\\?\|/).map((part) => {
+    const m = part.trim().match(SYMBOL);
+    return m && (m[1] || m[3] || /[a-z0-9][A-Z]|[a-z]_[a-z]/.test(m[2])) ? m[2] : "";
+  });
+  return names.every(Boolean) ? names : [];
+}
+
+function graphGate(payload) {
+  const input = payload.tool_input || {};
+  const root = projectRoot(payload);
+  const cwd = payload.cwd || root;
+  const stats = readCodeStats(projectName(root));
+  if (!hasGraph(stats)) return "";
+  const failed = stats.error ? ` The last background index failed: ${stats.error}` : "";
+  if (payload.tool_name === "Read") {
+    const file = input.file_path || "";
+    if (!isCode(file) || !inGraph(root, path.resolve(cwd, file)) || fs.existsSync(codeGraphUsedPath(payload))) return "";
+    return deny(
+      "Call code_graph op=query for the symbol or area you need first. Source files unlock for the rest of " +
+        `this session after that; non-code files are never blocked.${failed}`
     );
   }
-  return {
-    hookSpecificOutput: {
-      hookEventName: "PreToolUse",
-      permissionDecision: "deny",
-      permissionDecisionReason:
-        "Call code_graph op=query first (op=index if it reports not indexed). Grep/Glob/Read unlock " +
-        "for the rest of this session after a code_graph op=query; then use them for literal " +
-        "strings, config values and non-code files." +
-        (stats.error ? ` The last background index failed: ${stats.error}` : ""),
-    },
-  };
+  if (payload.tool_name !== "Grep" || !grepsCode(input, root, cwd)) return "";
+  const asked = askedSymbols(payload);
+  const fresh = symbolsIn(input.pattern).filter((name) => !asked.has(name));
+  if (!fresh.length) return "";
+  if (!rememberSymbols(payload, fresh.join(" "))) return "";
+  return deny(
+    `Use code_graph op=query for ${fresh.map((name) => `query="${name}"`).join(", ")} instead: it lists the definition, ` +
+      `callers and callees. If that does not answer it, repeat this Grep and it will run.${failed}`
+  );
 }
 
 function planPhaseNote(payload) {
@@ -1084,6 +1157,39 @@ function codeGraphUsedPath(payload) {
   return statePath(`codegraph-used-${safeName(payload.session_id || "default")}`);
 }
 
+function askedPath(payload) {
+  return statePath(`codegraph-asked-${safeName(payload.session_id || "default")}`);
+}
+
+function askedSymbols(payload) {
+  try {
+    return new Set(fs.readFileSync(askedPath(payload), "utf8").split(/\W+/));
+  } catch {
+    return new Set();
+  }
+}
+
+function rememberSymbols(payload, text) {
+  try {
+    fs.mkdirSync(STATE_DIR, { recursive: true });
+    fs.appendFileSync(askedPath(payload), `${text}\n`, "utf8");
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function recordQuery(payload, query) {
+  rememberSymbols(payload, query || "");
+  try {
+    fs.writeFileSync(codeGraphUsedPath(payload), "", "utf8");
+  } catch {}
+}
+
+function recordCliQuery(payload, command) {
+  if (/"op"\s*:\s*"query"/.test(command)) recordQuery(payload, (command.match(/"query"\s*:\s*"([^"]*)"/) || [])[1]);
+}
+
 function reindex(name, cwd) {
   const lock = statePath(`codegraph-lock-${safeName(name)}`);
   const dirty = `${lock}.dirty`;
@@ -1132,10 +1238,7 @@ function onPostToolUse(payload) {
 
   const cliTool = (tool === "Bash" || tool === "PowerShell") && (String(input.command || "").match(CLI_CALL) || [])[1];
   if (cliTool === "code_graph") {
-    try {
-      fs.mkdirSync(STATE_DIR, { recursive: true });
-      if (/"op"\s*:\s*"query"/.test(input.command)) fs.writeFileSync(codeGraphUsedPath(payload), "", "utf8");
-    } catch {}
+    recordCliQuery(payload, input.command);
     return "";
   }
   if (cliTool) {
@@ -1149,10 +1252,7 @@ function onPostToolUse(payload) {
   }
 
   if (CODE_GRAPH_TOOL.test(tool)) {
-    try {
-      fs.mkdirSync(STATE_DIR, { recursive: true });
-      if (input.op === "query") fs.writeFileSync(codeGraphUsedPath(payload), "", "utf8");
-    } catch {}
+    if (input.op === "query") recordQuery(payload, input.query);
     if (input.op === "index" && input.project_name) writeCodeStats(input.project_name, { indexed: true });
     return "";
   }
@@ -1166,7 +1266,8 @@ function onPostToolUse(payload) {
     const cwd = projectRoot(payload);
     const name = projectName(cwd);
     const stats = readCodeStats(name);
-    if (stats && stats.indexed) startIndex(name, cwd);
+    const firstCode = stats && (stats.indexed || stats.bank) && isCode(input.file_path || "") && hasCode(cwd);
+    if (hasGraph(stats) || firstCode) startIndex(name, cwd);
     return "";
   }
 
@@ -1255,6 +1356,10 @@ function onPostToolUseFailure(payload) {
   if ((MEMORY_TOOLS.test(tool) || viaCli) && /does not exist/i.test(payload.error || "")) {
     clearSentinel(payload);
   }
+  // A failed query must not leave source files locked.
+  const input = payload.tool_input || {};
+  if (CODE_GRAPH_TOOL.test(tool) && input.op === "query") recordQuery(payload, input.query);
+  if (/\bcall\s+["']?code_graph\b/.test(String(input.command || ""))) recordCliQuery(payload, input.command);
   return "";
 }
 

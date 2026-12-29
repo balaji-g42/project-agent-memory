@@ -28,7 +28,7 @@ A TypeScript MCP (Model Context Protocol) server that gives a coding agent persi
 Run one command in a terminal:
 
 ```bash
-npx -y project-agent-memory@4.1.2 setup
+npx -y project-agent-memory@4.1.3 setup
 ```
 
 On Linux x64, prefix it with `ONNXRUNTIME_NODE_INSTALL_CUDA=skip`. PAM embeds on the CPU, and without the prefix `onnxruntime-node` tries to download a GPU add-on whose link is gone, so the install fails.
@@ -277,13 +277,13 @@ Code index graph, stored in its own `code_graph_<project_name>` collection, sepa
 - `stats` - returns `{ indexed, nodes }`.
 
 Plugin hooks built on it:
-- `SessionStart` loads the context and reports the code-graph status.
+- `SessionStart` loads the context and reports the code-graph status. A project with a memory bank, source files and no index is indexed in the background. A folder with no code, or one holding several repos, is left alone.
 - `UserPromptSubmit` injects the top matching memories and code nodes.
-- `PreToolUse` on `Grep|Glob|Read` nudges once per session towards `code_graph`.
+- `PreToolUse` redirects a `Grep` for a symbol name to `code_graph` once per symbol, and a `Read` of a source file until the first query of the session. `Glob`, non-code files and text searches always pass.
 - `PreToolUse` on `Edit|Write|MultiEdit` of a `docs/*plan*.md` file adds the plan status rule (every step line marked Done, Open or Dropped).
 - `PostToolUse` on edits reindexes asynchronously.
 
-The hooks only act on the graph after a first `op=index`.
+The `Grep` and `Read` redirects only act once the graph has at least one node.
 
 ### Memory logging
 - **Manual modes** (`default`, `acceptEdits`): the `Stop` hook blocks the end of a turn once per unlogged commit, and once after 8 turns with no memory write.
