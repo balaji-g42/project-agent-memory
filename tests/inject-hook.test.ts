@@ -1,9 +1,10 @@
-import { describe, it, expect, beforeEach, afterAll } from '@jest/globals';
-import { spawnSync } from 'child_process';
+import { describe, it, expect, beforeAll, beforeEach, afterAll } from '@jest/globals';
+import { spawn, spawnSync } from 'child_process';
 import fs from 'fs';
 import os from 'os';
 import path from 'path';
 import { pathToFileURL } from 'url';
+import { LANGUAGES } from '../src/codegraph/languages.js';
 
 const HOOK = path.resolve('hooks', 'inject.cjs');
 const HOOKS_JSON = path.resolve('hooks', 'hooks.json');
@@ -122,17 +123,20 @@ describe('PostToolUseFailure', () => {
 
 describe('PreToolUse Grep/Glob/Read gate', () => {
     const indexed = () => fs.writeFileSync(state(`codegraph-${projectName}.json`), JSON.stringify({ indexed: true, nodes: 1 }));
-    const grep = () => run({ hook_event_name: 'PreToolUse', session_id: 's4', cwd: project, tool_name: 'Grep', tool_input: { pattern: 'x' } });
+    const grep = () => run({ hook_event_name: 'PreToolUse', session_id: 's4', cwd: project, tool_name: 'Grep', tool_input: { pattern: 'startIndex' } });
+    const pre = (tool_name: string, tool_input: Record<string, any>, session_id = 's4') => run({ hook_event_name: 'PreToolUse', session_id, cwd: project, tool_name, tool_input });
+    const denied = (out: string) => (out ? JSON.parse(out).hookSpecificOutput.permissionDecision === 'deny' : false);
 
-    it('denies Grep on an indexed project until the graph has been queried', () => {
+    it('denies a symbol Grep on an indexed project and names the query to run', () => {
         indexed();
         const out = JSON.parse(grep());
         expect(out.hookSpecificOutput.permissionDecision).toBe('deny');
+        expect(out.hookSpecificOutput.permissionDecisionReason).toContain('query="startIndex"');
     });
 
-    it('denies Read on an indexed project until the graph has been queried', () => {
+    it('denies Read of a source file on an indexed project until the graph has been queried', () => {
         indexed();
-        const out = JSON.parse(run({ hook_event_name: 'PreToolUse', session_id: 's4', cwd: project, tool_name: 'Read', tool_input: { file_path: 'x' } }));
+        const out = JSON.parse(run({ hook_event_name: 'PreToolUse', session_id: 's4', cwd: project, tool_name: 'Read', tool_input: { file_path: 'x.ts' } }));
         expect(out.hookSpecificOutput.permissionDecision).toBe('deny');
     });
 
@@ -143,17 +147,145 @@ describe('PreToolUse Grep/Glob/Read gate', () => {
         expect(edit(path.join(project, 'src', 'a.ts'))).toBe('');
     });
 
-    it('allows Grep once a code_graph query has been recorded', () => {
+    it('allows a symbol Grep once the graph was queried for that symbol', () => {
         indexed();
-        run({ hook_event_name: 'PostToolUse', session_id: 's4', cwd: project, tool_name: 'mcp__plugin_pam_mem__code_graph', tool_input: { op: 'query', project_name: projectName } });
+        run({ hook_event_name: 'PostToolUse', session_id: 's4', cwd: project, tool_name: 'mcp__plugin_pam_mem__code_graph', tool_input: { op: 'query', project_name: projectName, query: 'startIndex' } });
         expect(grep()).toBe('');
     });
 
-    it('nudges once with the workspace root when the project is not indexed', () => {
-        const first = JSON.parse(grep());
-        expect(first.hookSpecificOutput.additionalContext).toContain(`op=index root=${project}`);
+    it.each([
+        ['no index', { indexed: false, nodes: 0 }],
+        ['an index with 0 nodes', { indexed: true, nodes: 0 }]
+    ])('stays silent with %s', (_name, stats) => {
+        fs.writeFileSync(state(`codegraph-${projectName}.json`), JSON.stringify(stats));
         expect(grep()).toBe('');
+        expect(pre('Read', { file_path: 'a.ts' })).toBe('');
     });
+
+    it('lets a repeated symbol Grep through, and still redirects a new symbol after a query', () => {
+        indexed();
+        expect(denied(grep())).toBe(true);
+        expect(grep()).toBe('');
+        run({ hook_event_name: 'PostToolUse', session_id: 's4', cwd: project, tool_name: 'Bash', tool_input: { command: `node pam-cli.cjs call code_graph '{"op":"query","query":"roleFor"}'` } });
+        expect(pre('Grep', { pattern: 'roleFor' })).toBe('');
+        expect(pre('Read', { file_path: 'a.ts' })).toBe('');
+        expect(denied(pre('Grep', { pattern: 'scrollAll' }))).toBe(true);
+    });
+
+    it.each([
+        ['Glob', { pattern: '**/*.ts' }],
+        ['Read', { file_path: 'README.md' }],
+        ['Read', { file_path: 'node_modules/x/a.js' }],
+        ['Read', { file_path: '../elsewhere/a.ts' }],
+        ['Grep', { pattern: 'timeout' }],
+        ['Grep', { pattern: 'PAM_TOKEN' }],
+        ['Grep', { pattern: 'not indexed' }],
+        ['Grep', { pattern: 'startIndex.*cwd' }],
+        ['Grep', { pattern: 'startIndex', glob: '**/*.{md,json}' }],
+        ['Grep', { pattern: 'startIndex', type: 'md' }],
+        ['Grep', { pattern: 'startIndex', path: 'docs/plan.md' }],
+        ['Grep', { pattern: 'startIndex', path: '../elsewhere' }]
+    ])('allows %s %j before any query', (tool, input) => {
+        indexed();
+        expect(pre(tool, input)).toBe('');
+    });
+
+    it.each([
+        { pattern: '\\bstartIndex\\b' },
+        { pattern: 'function\\s+main' },
+        { pattern: 'main\\(' },
+        { pattern: 'has_code|roleFor' },
+        { pattern: 'startIndex', glob: 'src/**/*.{ts,tsx}' },
+        { pattern: 'startIndex', type: 'ts' }
+    ])('redirects Grep %j', (input) => {
+        indexed();
+        expect(denied(pre('Grep', input))).toBe(true);
+    });
+
+    it('gates every extension the indexer parses', () => {
+        indexed();
+        for (const ext of Object.keys(LANGUAGES)) expect([ext, denied(pre('Read', { file_path: `a${ext}` }))]).toEqual([ext, true]);
+    }, 60000);
+
+    it('a failed query unlocks source files', () => {
+        indexed();
+        run({ hook_event_name: 'PostToolUseFailure', session_id: 's4', cwd: project, tool_name: 'mcp__plugin_pam_mem__code_graph', tool_input: { op: 'query', query: 'x' }, error: 'HTTP 530' });
+        expect(pre('Read', { file_path: 'a.ts' })).toBe('');
+        const matcher = JSON.parse(fs.readFileSync(HOOKS_JSON, 'utf8')).hooks.PostToolUseFailure[0].matcher as string;
+        expect(new RegExp(`^(?:${matcher})$`).test('mcp__plugin_pam_mem__code_graph')).toBe(true);
+    });
+});
+
+describe('automatic code_graph index', () => {
+    // Fake PAM-server: a project named "nobank..." has no memory bank; every tool call is logged.
+    const SERVER = `
+        const fs = require('fs');
+        const [log, portFile] = process.argv.slice(1);
+        require('http').createServer((req, res) => {
+            let body = '';
+            req.on('data', (c) => (body += c)).on('end', () => {
+                const { tool, args } = JSON.parse(body);
+                fs.appendFileSync(log, tool + ':' + (args.op || '') + ':' + args.project_name + '\\n');
+                const product = args.project_name.startsWith('nobank') ? '{}' : '{"status":"initialized"}';
+                res.end(JSON.stringify(tool === 'context'
+                    ? { code: { indexed: false, nodes: 0 }, text: 'productContext: ' + product + '\\nactiveContext: {}\\nsystemPatterns: []' }
+                    : { nodes: 1, upserted: 1, deleted: 0 }));
+            });
+        }).listen(0, '127.0.0.1', function () { fs.writeFileSync(portFile, String(this.address().port)); });`;
+    const base = fs.mkdtempSync(path.join(os.tmpdir(), 'pam-hook-auto-'));
+    const log = path.join(base, 'calls.log');
+    const portFile = path.join(base, 'port');
+    let server: ReturnType<typeof spawn>;
+    let env: Record<string, string>;
+    const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+    const calls = () => (fs.existsSync(log) ? fs.readFileSync(log, 'utf8') : '');
+
+    beforeAll(async () => {
+        server = spawn(process.execPath, ['-e', SERVER, log, portFile], { stdio: 'ignore' });
+        for (let i = 0; i < 100 && !fs.existsSync(portFile); i++) await sleep(100);
+        env = { PAM_SERVER_URL: `http://127.0.0.1:${fs.readFileSync(portFile, 'utf8')}`, PAM_TOKEN: 'test' };
+    });
+    afterAll(() => {
+        server.kill();
+        fs.rmSync(base, { recursive: true, force: true });
+    });
+
+    const folder = (name: string, files: string[]) => {
+        const dir = path.join(base, name);
+        for (const file of files) {
+            fs.mkdirSync(path.dirname(path.join(dir, file)), { recursive: true });
+            fs.writeFileSync(path.join(dir, file), file.endsWith('.ts') ? 'export function f() {}\n' : 'x\n');
+        }
+        return dir;
+    };
+    const start = (cwd: string) => run({ hook_event_name: 'SessionStart', session_id: 'auto', cwd }, env);
+    const indexCalled = async (name: string) => {
+        for (let i = 0; i < 60 && !calls().includes(`code_graph:index:${name}`); i++) await sleep(250);
+        return calls().includes(`code_graph:index:${name}`);
+    };
+
+    it('starts in the background for a project with code and a memory bank', async () => {
+        expect(start(folder('withcode', ['src/a.ts']))).toContain('indexing in the background');
+        expect(await indexCalled('withcode')).toBe(true);
+    }, 40000);
+
+    it.each([
+        ['has no code', 'notes', ['a.md']],
+        ['has no memory bank', 'nobank', ['a.ts']],
+        ['holds several repos', 'parent', ['a.ts', 'one/.git/HEAD', 'one/b.ts']]
+    ])('does not start when the folder %s', async (_name, name, files) => {
+        expect(start(folder(name, files))).toContain('Code graph: none for this folder');
+        await sleep(1500);
+        expect(calls()).not.toContain(`code_graph:index:${name}`);
+    }, 40000);
+
+    it('starts when the first source file is written', async () => {
+        const dir = folder('later', ['a.md']);
+        start(dir);
+        const file = path.join(folder('later', ['b.ts']), 'b.ts');
+        run({ hook_event_name: 'PostToolUse', session_id: 'auto', cwd: dir, tool_name: 'Write', tool_input: { file_path: file } }, env);
+        expect(await indexCalled('later')).toBe(true);
+    }, 40000);
 });
 
 describe('code_graph index in the background', () => {
@@ -196,7 +328,7 @@ describe('code_graph index in the background', () => {
 
     it('shows the last background index error when Grep is denied', () => {
         fs.writeFileSync(statsFile, JSON.stringify({ indexed: true, nodes: 1, error: 'boom' }));
-        const out = JSON.parse(run({ hook_event_name: 'PreToolUse', session_id: 's42', cwd: project, tool_name: 'Grep', tool_input: { pattern: 'x' } }));
+        const out = JSON.parse(run({ hook_event_name: 'PreToolUse', session_id: 's42', cwd: project, tool_name: 'Grep', tool_input: { pattern: 'startIndex' } }));
         expect(out.hookSpecificOutput.permissionDecisionReason).toContain('The last background index failed: boom');
     });
 });
