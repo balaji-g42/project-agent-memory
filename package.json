@@ -52,7 +52,7 @@
   },
   "dependencies": {
     "@google/generative-ai": "^0.24.1",
-    "@huggingface/transformers": "^3.0.0",
+    "@huggingface/transformers": "^4.4.0",
     "@modelcontextprotocol/sdk": "^1.26.0",
     "@qdrant/js-client-rest": "^1.19.0",
     "axios": "^1.12.1",
